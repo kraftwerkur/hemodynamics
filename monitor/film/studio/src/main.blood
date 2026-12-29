@@ -161,8 +161,8 @@ fn scene(run:Run,page:u64,lanes:Vec<Lane>,ms:u64,w:f32,h:f32) needs { Surface } 
         let z=if std.text.grapheme_count(l.name)>9 {21.0f32} else {if small {24.0f32} else {28.0f32}}
         let _=Surface.label(std.bytes.of_str(name),cx,end+50.0,z,std.f32.min(1.0,slot/std.f32.max(1.0,width(name,z))),3,0xffeee3u32,1.0,0.5)
         label(l.samples[n].pct,cx,end+(if small {89.0} else {102.0}),if small {32.0} else {if size>6 {44.0} else {53.0}},0,0xffeee3u32)
-        label("$n/$total",cx,end+125.0,18.0,1,0xffd4c4u32)
-        label("$misses MISS",cx,end+149.0,16.0,1,0xff9c87u32)
+        label("$n/$total",cx,end+(if small {125.0} else {132.0}),if small {18.0} else {16.0},1,0xffd4c4u32)
+        label("$misses MISS",cx,end+(if small {149.0} else {155.0}),16.0,1,0xff9c87u32)
     }
 }
 fn box(x:f32,y:f32,w:f32,h:f32,col:u32,alpha:f32) needs { Surface } {
@@ -266,13 +266,14 @@ fn draw(run:Run,page:u64,lanes:Vec<Lane>,ms:u64,w:f32,h:f32,intro:f32,inspect:bo
     if !inspect && intro==0.0 {
         if small {label("FILL = COMPLETED  /  PEAK = RESPONSE TIME",w*0.5,173.0,16.0,1,0xffb49au32)}
         label("ACCURACY  /  SCORED ANSWERS ONLY",w*0.5,if small {141.0} else {49.0},17.0,1,0xffc5b5u32)
-        label("TOKENS + COST   /   not measured",w*0.5,h-66.0,16.0,1,0xe8b7aeu32)
+        if small {label("TOKENS + COST   /   not measured",w*0.5,h-66.0,16.0,1,0xe8b7aeu32)}
+        else {label("TOKENS + COST   /   not measured",180.0,h-22.0,15.0,1,0xe8b7aeu32)}
         box(30.0,h-55.0,w-60.0,1.0,0x713832u32,1.0)
-        label(if play {"PAUSE"} else {if ms>=run.finish {"REPLAY"} else {"PLAY"}},w*0.15,h-22.0,18.0,1,0xffeee3u32)
+        label(if play {"PAUSE"} else {if ms>=run.finish {"REPLAY"} else {"PLAY"}},if small {w*0.15} else {385.0},h-22.0,18.0,1,0xffeee3u32)
         let pages=(lanes.len()+run.cap-1)/run.cap
-        let legend=if pages>1 {"<  PAGE ${page+1}/$pages  >"} else {if small {"X = MISS"} else {"FILL = COMPLETED    /    PEAK = RESPONSE TIME    /    X = MISS"}}
-        label(legend,w*0.5,h-22.0,16.0,1,0xffb49au32)
-        label("ANSWERS >",w*0.84,h-22.0,18.0,1,0xffeee3u32)
+        let legend=if pages>1 {"<  PAGE ${page+1}/$pages  >"} else {if small {"X = MISS"} else {"FILL = DONE   /   PEAK = TIME   /   X = MISS"}}
+        label(legend,if small || pages>1 {w*0.5} else {735.0},h-22.0,16.0,1,0xffb49au32)
+        label("ANSWERS >",if small {w*0.84} else {1180.0},h-22.0,18.0,1,0xffeee3u32)
     }
     if intro>0.0 {box(0.0,0.0,w,h,0x040001u32,intro*0.95)}
     let cx:f32=if small {300.0} else {180.0}
@@ -390,8 +391,8 @@ pub fn main() -> u8 {
                     if ev==1073741906 {offset-=76.0;if offset<0.0 {offset=0.0}}
                 } else if pages>1 && (ev==9 || ev==1073741905 || ev==1073741906 || (bar && x>=w/3 && x<=w*2/3)) {
                     page=step(page,ev==1073741906 || (bar && x<w/2),pages)
-                } else if ev==13 || (bar && x>w*2/3) {inspect=true}
-                else if ev==32 || ev==112 || (bar && x<w/3) {
+                } else if ev==13 || (bar && x>w*2/3 && (small || x>1080)) {inspect=true}
+                else if ev==32 || ev==112 || (bar && x<w/3 && (small || x>332)) {
                     if ms>=run.finish {ms=0}
                     play=!play
                 } else if click && !bar {

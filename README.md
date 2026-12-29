@@ -70,7 +70,9 @@ Blood 0.0.23 controls replay, layout, animation and interaction. A small C
 binding exposes SDL2 events and Cairo drawing primitives. The original glass,
 room, reflections and drop are pre-rendered PNG layers. Blood clips the liquid
 layers to completed distance and draws live pulses, glints, misses and labels.
-No C++ program runs or builds with the app. The evaluator stays on 0.0.21.
+The evaluator stays on Blood 0.0.21. C++ is used only to generate the artwork and is not part of the app.
+
+To rebuild every layout and the drop, run `tools/rebuild-art` with a C++17 compiler, pkg-config, Cairo and ImageMagick 7.
 
 ## Window checks
 
