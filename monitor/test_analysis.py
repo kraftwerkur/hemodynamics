@@ -28,7 +28,7 @@ for i,name in enumerate(rates):
                 score=str(int(hit)),seconds=str(1.5+(q%5-2)*0.5),input_tokens=200,output_tokens=100))
 models=build(rows,rates)
 assert models[0]['pct']=='100.0%' and models[0]['per_time']=='1.50s'
-assert models[0]['band']=='69-100%' and models[0]['per_cost']=='0.000400'
+assert models[0]['band']=='83-100%' and models[0]['per_cost']=='0.000400'
 assert len(models[0]['groups'])==20 and len(models[0]['points'])==60
 assert build(rows[:20],rates)[0]['band']==models[0]['band']
 assert build([dict(rows[0],output_tokens='')],rates)[0]['unit'] is None
@@ -45,8 +45,73 @@ with TemporaryDirectory() as d:
     out=Path(d)/'run.json'
     subprocess.run([sys.executable,str(Path(__file__).with_name('import.py')),source,out,prices],check=True)
     assert json.loads(out.read_text())==models
-if len(sys.argv)>1:Path(sys.argv[1]).write_text(json.dumps(models))
+if len(sys.argv)>1 and sys.argv[1]!='--window':Path(sys.argv[1]).write_text(json.dumps(models))
 real=json.loads(Path(__file__).with_name('film').joinpath('studio/replay.json').read_text())
 assert [sum(p['wrapped'] for p in l['points']) for l in real]==[0,2,16,0,0]
 assert all(l['unit'] is None for l in real)
 print('TEST DATA grouped range, format rules, usage, missing scores and repeated CSV passed')
+
+# Independent reference: invert the score test on whole percent points
+# instead of computing the Wilson roots, and enumerate binomial counts.
+from statistics import NormalDist
+from math import comb
+from fractions import Fraction
+
+def check_stats(data, copies=1):
+    scores=[]
+    for lane in data:
+        groups={}
+        for point in lane['points']:
+            if point['status'] in ('PASS','MISS'):
+                groups.setdefault(point['case_id'],[]).extend([int(point['status']=='PASS')]*copies)
+        means={k:Fraction(sum(v),len(v)) for k,v in groups.items()}
+        scores.append(means)
+        n=len(means)
+        mean=sum(means.values())/n
+        z=NormalDist().inv_cdf(.975)
+        def inside(i):
+            p=i/100
+            return n*(float(mean)-p)**2<=z*z*p*(1-p)
+        # Find the outer grid points bracketing the accepted region.
+        lo=0 if mean==0 else max(i for i in range(101) if i/100<=mean and not inside(i))
+        hi=100 if mean==1 else min(i for i in range(101) if i/100>=mean and not inside(i))
+        assert lane['band']==f'{lo}-{hi}%'
+    result=[]
+    for a in scores:
+        for b in scores:
+            keys=a.keys() & b.keys()
+            w=sum(a[k]>b[k] for k in keys)
+            l=sum(a[k]<b[k] for k in keys)
+            p=min(1,Fraction(2*sum(comb(w+l,k) for k in range(min(w,l)+1)),2**(w+l)))
+            result.append((w,l,len(keys)-w-l,p,w>l and p<Fraction(1,20*comb(len(data),2))))
+    return result
+for dataset in (real,models):
+    assert check_stats(dataset)==check_stats(dataset,3)
+assert real[0]['band']=='89-100%'
+assert check_stats(real)[1]==(4,0,30,Fraction(1,8),False)
+assert check_stats(real)[2]==(18,0,16,Fraction(1,131072),True)
+assert check_stats(models)[1]==(18,0,2,Fraction(1,131072),True)
+tripled=build([dict(r,ask=3*(r['ask']-1)+i) for r in rows for i in (1,2,3)],rates)
+assert [m['band'] for m in tripled]==[m['band'] for m in models]
+assert check_stats(tripled)==check_stats(models)
+print('Independent ranges, sign counts, corrected verdicts and triplication passed')
+
+if '--window' in sys.argv:
+    hd=Path(__file__).resolve().parents[1]/'hd'
+    with TemporaryDirectory() as d:
+        path=Path(d)/'fixture.json'
+        def verdict(lanes):
+            path.write_text(json.dumps(lanes))
+            return subprocess.check_output([hd,'--replay',path,'--test-data','--audit'],text=True,timeout=75).strip()
+        assert verdict(models)==verdict(tripled)=='North vs East / clear lead'
+        # TEST DATA: replicate the recorded run without adding evidence.
+        repeated=build([dict(model=l['name'],question=p['prompt'],reference=p['expected'],
+            case=p['id'],answer=p['reply'],seconds=p['duration']/1000,ask=i,
+            category='Exact' if p['status'] in ('PASS','MISS') else 'Explain',
+            score=str(int(p['status']=='PASS')) if p['status'] in ('PASS','MISS') else '')
+            for l in real for i in (1,2,3) for p in l['points']],{})
+        assert [l['band'] for l in repeated]==[l['band'] for l in real]
+        for i,expected in [(1,'too close to call'),(2,'clear lead'),(4,'Tied on accuracy / Haiku 2.3x faster')]:
+            before=verdict([real[0],real[i]])
+            assert before.endswith(expected) and before==verdict([repeated[0],repeated[i]])
+        print('Blood repeat verdicts passed')

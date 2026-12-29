@@ -2,7 +2,7 @@
 from decimal import Decimal as D, ROUND_HALF_UP
 from statistics import median
 from collections import defaultdict,Counter
-from math import log,sqrt,ceil,floor
+from math import sqrt,ceil,floor
 from pathlib import Path
 import sys,re
 sys.path.insert(0,str(Path(__file__).resolve().parents[1]/'bridge'))
@@ -90,8 +90,13 @@ def build(rows,rates,aliases=None):
         band='-'
         if means:
             avg=sum(means.values())/len(means)
-            margin=sqrt(log(40)/(2*len(means)))
-            band=f'{max(0,floor(100*(avg-margin)))}-{min(100,ceil(100*(avg+margin)))}%'
+            # Wilson score interval. One observation per distinct question.
+            n=len(means)
+            z=1.959963984540054
+            scale=1+z*z/n
+            center=(avg+z*z/(2*n))/scale
+            half=z*sqrt((avg*(1-avg)+z*z/(4*n))/n)/scale
+            band=f'{max(0,floor(100*(center-half)))}-{min(100,ceil(100*(center+half)))}%'
         unit=money/hits if hits and complete else None
         if len({p['id'] for p in points})!=len(points):raise ValueError('duplicate ask ID')
         counts=Counter(p["case_id"] for p in points)

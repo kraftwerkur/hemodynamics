@@ -37,11 +37,36 @@ fn visible(n:u64,cap:u64,page:u64) -> u64 {
     if left>cap {cap} else {left}
 }
 fn factor(size:u64) -> f32 {std.f32.min(3.5,5.0/size.to_f32())}
+// Normalize the binomial weights at the mode. Walking outwards keeps
+// intermediate weights <= 1 even for thousands of independent questions.
+fn sign_p(wins:u64,losses:u64) -> f64 {
+    let n=wins+losses
+    let edge=if wins<losses {wins} else {losses}
+    let mid=n/2
+    if edge==mid {return 1.0}
+    let total=if n%2==0 {1.0f64} else {2.0f64}
+    let mass=1.0f64
+    let tail=0.0f64
+    let k=mid
+    while k>0 {
+        mass=mass*k.to_f64()/(n-k+1).to_f64()
+        k-=1
+        total+=2.0*mass
+        if k<=edge {tail+=2.0*mass}
+    }
+    tail/total
+}
 fn clear(a:Vec<Group>,b:Vec<Group>,models:u64) -> bool {
-    let diff=0.0f64
-    let n=0u64
-    for x in a {for y in b {if x.key==y.key {diff+=x.mean-y.mean;n+=1;break}}}
-    n>0 && diff>0.0 && diff*diff>2.0*n.to_f64()*std.f64.ln(20.0*models.to_f64()*(models-1).to_f64())
+    let wins=0u64
+    let losses=0u64
+    for x in a {for y in b {
+        if x.key==y.key {
+            if x.mean>y.mean {wins+=1}
+            else if x.mean<y.mean {losses+=1}
+            break
+        }
+    }}
+    models>1 && wins>losses && sign_p(wins,losses)<0.05/(models.to_f64()*(models-1).to_f64()/2.0)
 }
 struct Run { verdict:str, asks:str, best:u64, priced:bool, tokens:bool, order:Vec<u64>, ids:Vec<str>, finish:u64, longest:u64, cap:u64, demo:bool, synthetic:bool }
 fn scored(l:Lane) -> u64 {
@@ -492,6 +517,9 @@ pub fn main() -> u8 {
         let loaded=visible(lanes.len(),run.cap,page)
         if !art(small,loaded) {return 5}
         let audit=args.contains("--audit")
+        if audit {
+            try {std.sys.Stdio.write_out("${run.verdict}\n")?} catch {std.sys.IoError {..}=>{return 1}}
+        }
         let bench=args.contains("--bench")
         let movie=args.contains("--movie")
         let still=args.contains("--captures")
@@ -689,7 +717,10 @@ test "paired lead and missing groups" {
         assert run.verdict=="Tied on accuracy / Haiku 2.3x faster"
         assert index_run(lanes,true,true,false).verdict==run.verdict
         assert run.best==5 && !run.priced
-        assert !clear(lanes[0].groups,lanes[3].groups,5)
+        assert !clear(lanes[0].groups,lanes[1].groups,5)
+        assert clear(lanes[0].groups,lanes[2].groups,5)
+        assert clear(lanes[0].groups,lanes[3].groups,5)
+        assert lanes[0].band=="89-100%"
         assert clear(lanes[0].groups,lanes[3].groups,2)
         assert !clear(lanes[0].groups,lanes[4].groups,5)
         let none:Vec<Group> =[]
@@ -724,4 +755,13 @@ test "finish separates ties, close scores and clear leads" {
         assert speed_note(lanes[0],lanes[0],"TEST DATA")==""
         assert speed_note(lanes[1],lanes[0],"TEST DATA")==""
     }
+}
+
+test "two sided binomial tails and all equal questions" {
+    assert sign_p(0,0)==1.0
+    assert sign_p(4,0)==0.125
+    assert std.f64.abs(sign_p(18,0)-0.00000762939453125)<0.000000000001
+    assert std.f64.abs(sign_p(8,1)-0.0390625)<0.000000000001
+    assert std.f64.abs(sign_p(1,8)-sign_p(8,1))<0.000000000001
+    assert sign_p(501,500)==1.0
 }

@@ -58,22 +58,22 @@ questions, with at least five questions compared. Divide the slower displayed
 median by the faster one and round to one decimal. Skip a ratio that rounds
 to 1.0 or has a zero denominator. This describes the recorded run only.
 
-Haiku and Astra both passed 34 of 34. Haiku was faster on 38 of 40 questions.
+Haiku and Astra both passed 34 of 34. Haiku was faster on 33 of the 34 strict questions and 38 of all 40.
 Their medians were 1.68 and 3.87 seconds, respectively, giving 2.3x.
 
 The large percentage is still strict passes divided by completed scored asks.
 The smaller range weights questions equally, so its centre can differ from the
 headline if repeat counts differ. A single ask gives information about question
-mix only. These are conservative bounds for independent questions from a
-similar population, with no claim that this handpicked set is representative.
+mix only. The range describes variation across questions, assuming independent
+questions. With fractional scores from repeated asks it is an approximation.
 
-**Method.** Average the binary outcomes within each scored question and take
-the mean over questions plus or minus sqrt(ln(40)/(2n)), the 95% Hoeffding
-range clipped to 0-100% and rounded outward. Compare the top two strict
-accuracies on shared questions using their paired mean differences, calling
-a clear lead only for a strict leader whose mean difference exceeds
-sqrt(2 ln(20 m (m-1))/n), where n counts shared groups and m counts models
-(the correction covers all ordered pairs).
+**Method.** Average strict results within each question, then give each
+question equal weight in a 95% Wilson interval, using the number of distinct
+scored questions as n and rounding the endpoints outward to whole percentages.
+For the two highest strict scores, compare mean results on shared questions,
+ignore ties and report a clear lead only if the strict leader wins more
+questions and the exact two-sided sign test gives p below
+0.05 divided by the number of model pairs, m(m-1)/2 for m models.
 
 Time and estimated USD per correct divide all strict attempt seconds and
 list-price estimates, including misses, by strict passes. Zero passes leaves
@@ -113,7 +113,7 @@ To rebuild every layout and the drop, run `tools/rebuild-art` with a C++17 compi
     ./hd --audit && ./hd --phone --audit
     ./hd --bench && ./hd --phone --bench
     uv run --offline --no-project monitor/test_layout.py
-    uv run --offline --no-project monitor/test_analysis.py
+    uv run --offline --no-project monitor/test_analysis.py --window
 
 The audit renders each question at both scroll limits. The benchmark measures
 300 unpaced window updates from Blood, excluding startup. Normal playback is
