@@ -17,7 +17,10 @@ int hd_open(int width,int height){
  frame=cairo_image_surface_create(CAIRO_FORMAT_ARGB32,w,h);
  c=cairo_create(frame);return 1;
 }
-int hd_load(uint64_t i,const char *path){
+int hd_load(uint64_t i,const unsigned char *name,size_t len){
+ if(i>=16||len>=64)return 0;
+ char path[64];memcpy(path,name,len);path[len]=0;
+ if(images[i])cairo_surface_destroy(images[i]);
  images[i]=cairo_image_surface_create_from_png(path);
  return cairo_surface_status(images[i])==CAIRO_STATUS_SUCCESS;
 }

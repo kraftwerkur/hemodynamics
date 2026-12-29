@@ -1,6 +1,13 @@
 #!/bin/bash
 set -eu
 base=$(cd "$(dirname "$0")" && pwd)
+if [[ ${1:-} == --replay ]]; then
+    export HD_INPUT
+    HD_INPUT=$(realpath -e -- "$2")
+    [[ -f $HD_INPUT ]] || exit 2
+    shift 2
+    set -- --monitor --external "$@"
+fi
 if [[ $# -gt 0 && $1 != --phone && $1 != --at-40 && $1 != --monitor && $1 != --bench && $1 != --captures && $1 != --movie && $1 != --audit && $1 != --build ]]; then
     exec "$base/evalbench" "$@"
 fi

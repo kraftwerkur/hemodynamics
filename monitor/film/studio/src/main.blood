@@ -13,21 +13,74 @@ extern service Surface {
     fn raw() -> i32 = "hd_raw"
     fn clip(x:f32,y:f32,w:f32,h:f32) = "hd_clip"
     fn open(w:i32,h:i32) -> i32 = "hd_open"
-    fn load(i:u64,path:std.ffi.CStr) -> i32 = "hd_load"
+    fn load(i:u64,path:[u8]) -> i32 = "hd_load"
     fn blit(i:u64,x:f32,y:f32,w:f32,h:f32,clip:f32,alpha:f32) = "hd_blit"
     fn shape(mode:i32,x:f32,y:f32,a:f32,b:f32,size:f32,col:u32,alpha:f32) = "hd_shape"
     fn label(data:[u8],x:f32,y:f32,size:f32,sx:f32,face:i32,col:u32,alpha:f32,align:f32) -> f32 = "hd_text"
     fn present() -> i32 = "hd_present"
     fn close() = "hd_close"
 }
-fn art(n:bool) -> bool needs { Surface } {
-    if Surface.load(0,if n { c"art/n0.png" } else { c"art/w0.png" })==0 { return false }
-    if Surface.load(1,if n { c"art/n1.png" } else { c"art/w1.png" })==0 { return false }
-    if Surface.load(2,if n { c"art/n2.png" } else { c"art/w2.png" })==0 { return false }
-    if Surface.load(3,if n { c"art/n3.png" } else { c"art/w3.png" })==0 { return false }
-    if Surface.load(4,if n { c"art/n4.png" } else { c"art/w4.png" })==0 { return false }
-    if Surface.load(5,if n { c"art/n5.png" } else { c"art/w5.png" })==0 { return false }
-    Surface.load(6,c"art/drop.png")==1
+fn art(small:bool,size:u64) -> bool needs { Surface } {
+    let prefix=if size==5 {""} else {"$size-"}
+    let shape=if small {"n"} else {"w"}
+    for i in 0u64..(size+1) {
+        let path="art/$prefix$shape$i.png"
+        if Surface.load(i,std.bytes.of_str(path))==0 {return false}
+    }
+    Surface.load(9,std.bytes.of_str("art/drop.png"))==1
+}
+fn capacity(n:u64,small:bool) -> u64 {if small && n>5 {4} else {8}}
+fn visible(n:u64,cap:u64,page:u64) -> u64 {
+    let left=n-page*cap
+    if left>cap {cap} else {left}
+}
+fn factor(size:u64) -> f32 {std.f32.min(3.5,5.0/size.to_f32())}
+struct Run { order:Vec<u64>, ids:Vec<str>, finish:u64, longest:u64, cap:u64, demo:bool, synthetic:bool }
+fn scored(l:Lane) -> u64 {
+    let total=0u64
+    for p in l.points {if p.status=="PASS" || p.status=="MISS" {total+=1}}
+    total
+}
+fn ahead(a:Lane,b:Lane) -> bool {
+    let x=scored(a)
+    let y=scored(b)
+    x>0 && (y==0 || a.hits*y>b.hits*x)
+}
+fn index_run(lanes:Vec<Lane>,small:bool,demo:bool,synthetic:bool) -> Run {
+    let ids:Vec<str> =[]
+    let order:Vec<u64> =[]
+    let finish=0u64
+    let longest=1u64
+    for l in lanes {
+        if l.total>finish {finish=l.total}
+        for p in l.points {
+            if !ids.contains(p.id) {ids.push(p.id.clone())}
+            if p.duration>longest {longest=p.duration}
+        }
+    }
+    for rank in 0u64..lanes.len() {
+        let best=lanes.len()
+        for i in 0u64..lanes.len() {
+            if !order.contains(i) && (best==lanes.len() || ahead(lanes[i],lanes[best])) {best=i}
+        }
+        order.push(if lanes.len()>8 {best} else {rank})
+    }
+    Run {order:move order,ids:move ids,finish,longest,cap:capacity(lanes.len(),small),demo,synthetic}
+}
+fn lookup(lanes:Vec<Lane>,id:str) -> Point {
+    for l in lanes {for p in l.points {if p.id==id {return p.clone()}}}
+    lanes[0].points[0].clone()
+}
+fn compact(s:str,idx:u64,lim:u64) -> str {
+    if std.text.grapheme_count(s)<=lim {return s.clone()}
+    let bytes=std.bytes.of_str(s)
+    let a=0u64
+    let b=bytes.len()
+    for j in 0u64..(lim-6) {a=std.text.next_grapheme(s,a)}
+    for j in 0u64..3u64 {b=std.text.prev_grapheme(s,b)}
+    let head=std.text.from_utf8_slice(bytes[0u64..a]) ?? ""
+    let tail=std.text.from_utf8_slice(bytes[b..bytes.len()]) ?? ""
+    "$idx $head\u{2026}$tail"
 }
 fn label(s:str,x:f32,y:f32,z:f32,face:i32,col:u32) needs { Surface } {
     let _ = Surface.label(std.bytes.of_str(s),x,y,z,if face==0 {0.84} else {1.0},face,col,1.0,0.5)
@@ -35,31 +88,35 @@ fn label(s:str,x:f32,y:f32,z:f32,face:i32,col:u32) needs { Surface } {
 fn stroke(x:f32,y:f32,a:f32,b:f32,width:f32) needs { Surface } {
     Surface.shape(1,x,y,a,b,width,0xffefe2u32,0.94)
 }
-fn center(i:u64,t:f32,w:f32) -> f32 {
-    let k=i.to_f32()-2.0
-    w*0.5+w*k*0.186*(0.32+0.68*t*t*(3.0-2.0*t))+(if w<800.0 {12.0} else {37.0})*std.f32.sin(6.0*t+k*0.8)*(1.0-t)
+fn center(i:u64,t:f32,w:f32,size:u64) -> f32 {
+    let k=i.to_f32()-(size.to_f32()-1.0)*0.5
+    w*0.5+w*k*0.93/size.to_f32()*(0.32+0.68*t*t*(3.0-2.0*t))+(if w<800.0 {12.0} else {37.0})*factor(size)*std.f32.sin(6.0*t+k*0.8)*(1.0-t)
 }
 fn count(l:Lane,ms:u64) -> u64 {
     let n=0u64
     for p in l.points { if p.end<=ms { n+=1 } }
     n
 }
-fn scene(lanes:Vec<Lane>,ms:u64,w:f32,h:f32) needs { Surface } {
+fn scene(run:Run,page:u64,lanes:Vec<Lane>,ms:u64,w:f32,h:f32) needs { Surface } {
     let small=w<800.0
     let top:f32=if small {195.0} else {116.0}
     let end:f32=if small {840.0} else {480.0}
     Surface.blit(0,0.0,0.0,w,h,h,1.0)
-    for i in 0u64..5u64 {
-        let l=lanes[i]
+    let size=visible(lanes.len(),run.cap,page)
+    let total=run.ids.len()
+    let slots=total.to_f32()
+    for i in 0u64..size {
+        let rank=page*run.cap+i
+        let l=lanes[run.order[rank]]
         let n=count(l,ms)
-        let t=distance(n)
+        let t=distance(n,total)
         // Ripple and glints follow only recorded completions.
         let pulse=if n==0 {0.0f32} else {std.f32.max(0.0,1.0-(ms-l.points[n-1].end).to_f32()/400.0)}
         let y=top+t*(end-top)
-        let x=center(i,t,w)
-        let r=w*(0.012+0.039*t)
+        let x=center(i,t,w,size)
+        let r=factor(size)*w*(0.012+0.039*t)
         if n>0 {
-            Surface.blit(i+1,0.0,0.0,w,h,if n==40 {h} else {y},1.0)
+            Surface.blit(i+1,0.0,0.0,w,h,if n==total {h} else {y},1.0)
             Surface.shape(3,x,y,r*(2.8+pulse),r*(2.8+pulse),0.0,0xff0801u32,0.95)
             Surface.shape(2,x,y,r*0.9,r*0.26,0.0,0xff4124u32,1.0)
             Surface.shape(2,x,y-1.5,r*0.82,r*0.21,0.0,0xb00000u32,1.0)
@@ -70,38 +127,41 @@ fn scene(lanes:Vec<Lane>,ms:u64,w:f32,h:f32) needs { Surface } {
             let phase=f*0.618+ms.to_f32()*0.000036
             let pos=phase-std.f32.floor(phase)
             if pos<t {
-                let xx=center(i,pos,w)+(0.009+0.03*pos)*w*std.f32.sin(f*71.0)
+                let xx=center(i,pos,w,size)+(0.009+0.03*pos)*w*factor(size)*std.f32.sin(f*71.0)
                 Surface.shape(2,xx,top+pos*(end-top),0.84,1.36,0.0,0xffdfc9u32,0.53)
             }
         }
         let misses=0u64
         for j in 0u64..n {
             let p=l.points[j]
-            let pos=(j.to_f32()+0.5)/40.0
-            let u=center(i,pos,w)
+            let pos=(j.to_f32()+0.5)/slots
+            let u=center(i,pos,w,size)
             let v=top+pos*(end-top)
-            let amp=amplitude(p.duration,small)
+            let amp=amplitude(p.duration,small,run.longest)*std.f32.min(1.8,factor(size))
             let age=(ms-p.end).to_f32()
             if age<550.0 { Surface.shape(3,u,v,90.0,90.0,0.0,0xff3911u32,1.0-age/550.0) }
-            let a=center(i,pos-0.0125,w)
-            let d=center(i,pos+0.0125,w)
-            let dy=(end-top)/80.0
+            let a=center(i,pos-0.5/slots,w,size)
+            let d=center(i,pos+0.5/slots,w,size)
+            let dy=(end-top)/(2.0*slots)
             stroke(a,v-dy,u-1.0,v-1.5,1.1)
             stroke(u-1.0,v-1.5,u+amp,v,1.5)
             stroke(u+amp,v,u-amp*0.34,v+1.6,1.2)
             stroke(u-amp*0.34,v+1.6,d,v+dy,1.1)
             if p.status=="MISS" {
                 misses+=1
-                let mx=u-(if small {8.0} else {13.0})
-                Surface.shape(2,mx,v,6.5,dy,0.0,0x070004u32,1.0)
+                let mx=u-(if small {8.0} else {13.0})*std.f32.min(1.0,factor(size))
+                Surface.shape(2,mx,v,6.5,std.f32.min(dy,7.0),0.0,0x070004u32,1.0)
                 stroke(mx-2.7,v-2.7,mx+2.7,v+2.7,1.7)
                 stroke(mx+2.7,v-2.7,mx-2.7,v+2.7,1.7)
             }
         }
-        let cx=center(i,1.0,w)
-        label(l.name,cx,end+50.0,if small {24.0} else {28.0},3,0xffeee3u32)
-        label(l.samples[n].pct,cx,end+(if small {89.0} else {102.0}),if small {32.0} else {53.0},0,0xffeee3u32)
-        label("$n/40",cx,end+125.0,18.0,1,0xffd4c4u32)
+        let cx=center(i,1.0,w,size)
+        let name=compact(l.name,rank+1,if size<=2 {21} else {if small {9} else {if size>6 {10} else {12}}})
+        let slot=w*0.83/size.to_f32()
+        let z=if std.text.grapheme_count(l.name)>9 {21.0f32} else {if small {24.0f32} else {28.0f32}}
+        let _=Surface.label(std.bytes.of_str(name),cx,end+50.0,z,std.f32.min(1.0,slot/std.f32.max(1.0,width(name,z))),3,0xffeee3u32,1.0,0.5)
+        label(l.samples[n].pct,cx,end+(if small {89.0} else {102.0}),if small {32.0} else {if size>6 {44.0} else {53.0}},0,0xffeee3u32)
+        label("$n/$total",cx,end+125.0,18.0,1,0xffd4c4u32)
         label("$misses MISS",cx,end+149.0,16.0,1,0xff9c87u32)
     }
 }
@@ -132,7 +192,7 @@ fn paragraph(s:str,x:f32,y:f32,size:f32,limit:f32,col:u32) -> f32 needs { Surfac
     }
     yy
 }
-fn answer(lanes:Vec<Lane>,q:u64,w:f32,h:f32,offset:f32,reveal:f32) -> f32 needs { Surface } {
+fn answer(run:Run,lanes:Vec<Lane>,q:u64,w:f32,h:f32,offset:f32,reveal:f32) -> f32 needs { Surface } {
     let small=w<800.0
     let x:f32=if small {22.0} else {555.0}
     let y:f32=if small {353.0} else {90.0}
@@ -151,26 +211,38 @@ fn answer(lanes:Vec<Lane>,q:u64,w:f32,h:f32,offset:f32,reveal:f32) -> f32 needs 
             Surface.shape(2,dx,613.0,r-3.0,r*0.12-1.0,0.0,0x090000u32,1.0)
         }
     }
-    Surface.blit(6,dx-z*0.5,dy-z*0.5,z,z,z,reveal)
+    Surface.blit(9,dx-z*0.5,dy-z*0.5,z,z,z,reveal)
     box(x,y,a,h-y-68.0,0x090507u32,0.96)
     for j in 0u64..96u64 {
         let f=j.to_f32()/96.0
         box(x,y+f*(h-y-68.0),a,(h-y-68.0)/96.0+0.5,0xff8872u32,0.065*(1.0-f)*(1.0-f))
     }
     box(x,y,a,2.0,0xff4530u32,1.0)
-    let p=lanes[0].points[q]
-    label("ANSWER ${q+1}/40   /   ${p.id}",x+a*0.5,y+33.0,18.0,1,0xff8b75u32)
+    let p=lookup(lanes,run.ids[q])
+    let tag=if run.synthetic {"TEST DATA"} else {"ANSWER"}
+    label("$tag ${q+1}/${run.ids.len()}   /   ${compact(p.id,q+1,22)}",x+a*0.5,y+33.0,18.0,1,0xff8b75u32)
     let bottom=h-104.0
     Surface.clip(x,y+46.0,a,bottom-y-46.0)
     let left=x+20.0
     let yy=paragraph(p.prompt,left,y+70.0-offset,20.0,a-40.0,0xffeee3u32)
     yy=paragraph("Expected    ${p.expected}",left,yy+10.0,19.0,a-40.0,0xffb49au32)
-    for l in lanes {
-        let pt=l.points[q]
+    for rank in 0u64..run.order.len() {
+        let l=lanes[run.order[rank]]
+        let idx=l.points.len()
+        for j in 0u64..l.points.len() {if l.points[j].id==p.id {idx=j}}
+        let long=width(l.name,21.0)>115.0 || run.order.len()>5
+        if long {yy=paragraph("#${rank+1}  ${l.name}",left,yy+14.0,18.0,a-40.0,0xffb49au32)}
+        if idx==l.points.len() {
+            if !long {row(l.name,left,yy+14.0,21.0,115.0,0xffeee3u32)}
+            row("No recorded answer",left+130.0,yy+14.0,18.0,a-180.0,0xffb49au32)
+            yy+=42.0
+            continue
+        }
+        let pt=l.points[idx]
         yy+=12.0
         let miss=pt.status=="MISS"
         box(x+10.0,yy-21.0,a-20.0,32.0,if miss {0x730b08u32} else {0x261517u32},0.98)
-        row(l.name,left,yy+2.0,21.0,115.0,0xffeee3u32)
+        row(if long {"Reply"} else {l.name},left,yy+2.0,21.0,115.0,0xffeee3u32)
         label(pt.status,x+a-76.0,yy,17.0,1,0xffb49au32)
         if width(pt.reply,20.0)<a-305.0 && !pt.reply.contains("\n") {
             row(pt.reply,left+130.0,yy+2.0,20.0,a-305.0,0xffeee3u32)
@@ -187,17 +259,19 @@ fn answer(lanes:Vec<Lane>,q:u64,w:f32,h:f32,offset:f32,reveal:f32) -> f32 needs 
     label("CLOSE",w*0.84,h-26.0,19.0,1,0xffeee3u32)
     if limit>0.0 {limit} else {0.0}
 }
-fn draw(lanes:Vec<Lane>,ms:u64,w:f32,h:f32,intro:f32,inspect:bool,q:u64,offset:f32,play:bool,reveal:f32) -> f32 needs { Surface } {
+fn draw(run:Run,page:u64,lanes:Vec<Lane>,ms:u64,w:f32,h:f32,intro:f32,inspect:bool,q:u64,offset:f32,play:bool,reveal:f32) -> f32 needs { Surface } {
     let small=w<800.0
-    scene(lanes,ms,w,h)
-    let limit:f32=if inspect {answer(lanes,q,w,h,offset,reveal)} else {0.0}
+    scene(run,page,lanes,ms,w,h)
+    let limit:f32=if inspect {answer(run,lanes,q,w,h,offset,reveal)} else {0.0}
     if !inspect && intro==0.0 {
         if small {label("FILL = COMPLETED  /  PEAK = RESPONSE TIME",w*0.5,173.0,16.0,1,0xffb49au32)}
         label("ACCURACY  /  SCORED ANSWERS ONLY",w*0.5,if small {141.0} else {49.0},17.0,1,0xffc5b5u32)
         label("TOKENS + COST   /   not measured",w*0.5,h-66.0,16.0,1,0xe8b7aeu32)
         box(30.0,h-55.0,w-60.0,1.0,0x713832u32,1.0)
-        label(if play {"PAUSE"} else {if ms>=173655 {"REPLAY"} else {"PLAY"}},w*0.15,h-22.0,18.0,1,0xffeee3u32)
-        label(if small {"X = MISS"} else {"FILL = COMPLETED    /    PEAK = RESPONSE TIME    /    X = MISS"},w*0.5,h-22.0,16.0,1,0xffb49au32)
+        label(if play {"PAUSE"} else {if ms>=run.finish {"REPLAY"} else {"PLAY"}},w*0.15,h-22.0,18.0,1,0xffeee3u32)
+        let pages=(lanes.len()+run.cap-1)/run.cap
+        let legend=if pages>1 {"<  PAGE ${page+1}/$pages  >"} else {if small {"X = MISS"} else {"FILL = COMPLETED    /    PEAK = RESPONSE TIME    /    X = MISS"}}
+        label(legend,w*0.5,h-22.0,16.0,1,0xffb49au32)
         label("ANSWERS >",w*0.84,h-22.0,18.0,1,0xffeee3u32)
     }
     if intro>0.0 {box(0.0,0.0,w,h,0x040001u32,intro*0.95)}
@@ -212,6 +286,7 @@ fn draw(lanes:Vec<Lane>,ms:u64,w:f32,h:f32,intro:f32,inspect:bool,q:u64,offset:f
         let _=Surface.label(std.bytes.of_str("HEMODYNAMICS"),tx+r*std.f32.cos(angle),ty+r*std.f32.sin(angle),z,0.72,0,0xff1100u32,0.059,0.5)
     }
     let _=Surface.label(std.bytes.of_str("HEMODYNAMICS"),tx,ty,z,0.72,0,0xff4933u32,1.0,0.5)
+    if intro>0.0 && run.synthetic {label("TEST DATA",w*0.5,h-48.0,18.0,1,0xffeee3u32)}
     if intro>0.7 {
         for j in 0u64..26u64 {
             let f=j.to_f32()/26.0
@@ -221,8 +296,9 @@ fn draw(lanes:Vec<Lane>,ms:u64,w:f32,h:f32,intro:f32,inspect:bool,q:u64,offset:f
         Surface.clip(0.0,0.0,w,h)
     }
     if intro==0.0 && (!small || !inspect) {
-        let clock=if ms==173655 {"173.655 s"} else {"${ms/1000}.${ms/100%10} s"}
-        label("PRECISION 40  /  REPLAY  $clock",if small {300.0} else {1075.0},if small {103.0} else {49.0},18.0,1,0xffeee3u32)
+        let clock="${ms/1000}.${ms/100%10}${ms/10%10}${ms%10} s"
+        let title=if run.demo {"PRECISION 40"} else {if run.synthetic {"TEST DATA"} else {"${run.ids.len()} QUESTIONS"}}
+        label("$title / REPLAY $clock",if small {300.0} else {1075.0},if small {103.0} else {49.0},18.0,1,0xffeee3u32)
     }
     limit
 }
@@ -232,15 +308,27 @@ fn opening(ms:u64) -> f32 {
     let t=(1650-ms).to_f32()/850.0
     t*t*(3.0-2.0*t)
 }
-fn step(q:u64,back:bool) -> u64 { (q+(if back {39u64} else {1u64}))%40 }
+fn step(q:u64,back:bool,total:u64) -> u64 { (q+(if back {total-1} else {1u64}))%total }
 pub fn main() -> u8 {
     provide { std.sys.Host, Surface } {
-        let lanes:Vec<Lane> =std.json.decode(std.sys.Fs.read_text("replay.json") ?? "") ?? []
-        if lanes.len()!=5 {return 3}
+        let custom=std.os.args().contains("--external")
+        let file=std.sys.Fs.read_text(if custom {"/run.json"} else {"replay.json"}) ?? ""
+        let lanes:Vec<Lane> =std.json.decode(file) ?? []
+        if lanes.len()==0 {return 3}
         for l in lanes {
-            if l.samples.len()!=41 || l.points.len()!=40 {return 3}
-            let last=l.samples[40]
-            if last.pct!=l.pct || last.speed!=l.speed || last.grade!=l.grade || last.passes!="${l.hits} PASS" {return 3}
+            if l.samples.len()!=l.points.len()+1 {return 3}
+            let ids:Vec<str> =[]
+            let elapsed=0u64
+            let hits=0u64
+            for p in l.points {
+                if p.id=="" || ids.contains(p.id) || p.end<elapsed || p.end-elapsed!=p.duration {return 3}
+                ids.push(p.id.clone())
+                elapsed=p.end
+                if p.status=="PASS" {hits+=1}
+            }
+            if elapsed!=l.total || hits!=l.hits {return 3}
+            let last=l.samples[l.points.len()]
+            if last.pct!=l.pct || last.speed!=l.speed || last.grade!=l.grade || (scored(l)>0 && last.passes!="${l.hits} PASS") {return 3}
         }
         let args=std.os.args()
         let small=args.contains("--phone")
@@ -248,7 +336,13 @@ pub fn main() -> u8 {
         let h:i32=if small {1080} else {720}
         if Surface.open(w,h)==0 {return 4}
         defer Surface.close()
-        if !art(small) {return 5}
+        let run=index_run(lanes,small,!custom,args.contains("--test-data"))
+        let total=run.ids.len()
+        if total==0 {return 3}
+        let pages=(lanes.len()+run.cap-1)/run.cap
+        let page=if args.contains("--last-page") {pages-1} else {0u64}
+        let loaded=visible(lanes.len(),run.cap,page)
+        if !art(small,loaded) {return 5}
         let audit=args.contains("--audit")
         let bench=args.contains("--bench")
         let movie=args.contains("--movie")
@@ -257,7 +351,7 @@ pub fn main() -> u8 {
         let play=!at
         let inspect=false
         let reveal=0.0f32
-        let q=22u64
+        let q=if total>22 {22u64} else {0u64}
         let offset:f32=0.0
         let limit:f32=0.0
         let ms=if at {40000u64} else {0u64}
@@ -267,15 +361,15 @@ pub fn main() -> u8 {
         let intro=if at {0.0f32} else {1.0f32}
         while true {
             let now=std.perf.now_ns()
-            if audit {q=k/2;inspect=true;intro=0.0;offset=if k%2==1 {limit} else {0.0}}
-            else if bench {ms=k*581;intro=0.0}
+            if audit {q=k/2%total;page=k/(2*total);inspect=true;intro=0.0;offset=if k%2==1 {limit} else {0.0}}
+            else if bench {ms=k*run.finish/299;intro=0.0}
             else if movie {
                 intro=opening(k*1000/30)
                 ms=if k<50 {42000} else {if k<222 {42000+(k-50)*4000/30} else {110000}}
                 inspect=k>=222
             } else if still {
                 intro=if k==0 {1.0} else {0.0}
-                ms=match k {0=>0,1=>64000,2=>173655,3=>110000,_=>40000}
+                ms=match k {0=>0,1=>64000,2=>run.finish,3=>110000,_=>40000}
                 inspect=k==3
                 play=k==1
             } else {
@@ -289,24 +383,43 @@ pub fn main() -> u8 {
                 if ev!=0 {intro=0.0}
                 if inspect && (ev==27 || ev==13 || (bar && x>w*2/3)) {inspect=false; offset=0.0}
                 else if ev==1073741904 || ev==1073741903 || (bar && inspect) {
-                    q=step(q,ev==1073741904 || (bar && x<w/3))
+                    q=step(q,ev==1073741904 || (bar && x<w/3),total)
                     inspect=true;offset=0.0
                 } else if inspect {
                     if ev==1073741905 {offset+=76.0;if offset>limit {offset=limit}}
                     if ev==1073741906 {offset-=76.0;if offset<0.0 {offset=0.0}}
+                } else if pages>1 && (ev==9 || ev==1073741905 || ev==1073741906 || (bar && x>=w/3 && x<=w*2/3)) {
+                    page=step(page,ev==1073741906 || (bar && x<w/2),pages)
                 } else if ev==13 || (bar && x>w*2/3) {inspect=true}
                 else if ev==32 || ev==112 || (bar && x<w/3) {
-                    if ms>=173655 {ms=0}
+                    if ms>=run.finish {ms=0}
                     play=!play
                 } else if click && !bar {
                     let top=if small {195i32} else {116i32}
                     let span=if small {645i32} else {364i32}
-                    if y>=top && y<top+span {q=((y-top)*40/span).to_u64();inspect=true}
+                    if y>=top && y<top+span {
+                        let slot=(y-top).to_u64()*total/span.to_u64()
+                        let pos=(slot.to_f32()+0.5)/total.to_f32()
+                        let size=visible(lanes.len(),run.cap,page)
+                        let closest=w.to_f32()
+                        q=slot
+                        for i in 0u64..size {
+                            let delta=std.f32.abs(x.to_f32()-center(i,pos,w.to_f32(),size))
+                            if delta<closest {
+                                closest=delta
+                                let l=lanes[run.order[page*run.cap+i]]
+                                if slot<l.points.len() {
+                                    for j in 0u64..total {if run.ids[j]==l.points[slot].id {q=j}}
+                                } else {q=slot}
+                            }
+                        }
+                        inspect=true
+                    }
                 }
                 if intro>0.0 {intro=opening((now-start)/1000000)}
                 else if play && !inspect {
                     ms+=(now-start)/1000000-(prev-start)/1000000
-                    if ms>=173655 {ms=173655;play=false}
+                    if ms>=run.finish {ms=run.finish;play=false}
                 }
             }
             if !inspect {reveal=0.0}
@@ -314,9 +427,15 @@ pub fn main() -> u8 {
             else if movie {reveal=std.f32.min(1.0,(k-222).to_f32()/10.0)}
             else {reveal=std.f32.min(1.0,reveal+(now-prev).to_f32()/330000000.0)}
             prev=now
-            limit=draw(lanes,ms,w.to_f32(),h.to_f32(),intro,inspect,q,offset,play,reveal)
+            if ms>run.finish {ms=run.finish}
+            let size=visible(lanes.len(),run.cap,page)
+            if loaded!=size {
+                if !art(small,size) {return 5}
+                loaded=size
+            }
+            limit=draw(run,page,lanes,ms,w.to_f32(),h.to_f32(),intro,inspect,q,offset,play,reveal)
             if Surface.present()==0 {return 6}
-            if audit {if k==79 {return 0}} else if still {
+            if audit {if k+1==2*total*pages {return 0}} else if still {
                 let ok=match k {0=>Surface.capture(c"opening.png"),1=>Surface.capture(c"mid.png"),2=>Surface.capture(c"final.png"),3=>Surface.capture(c"answer.png"),_=>Surface.capture(c"running.png")}
                 if ok==0 {return 7}
                 if k==4 {return 0}
@@ -362,18 +481,55 @@ test "every recorded boundary advances distance exactly once" {
     }
 }
 test "question controls wrap" {
-    assert step(0,true)==39
-    assert step(39,false)==0
-    for q in 0u64..40u64 {assert step(step(q,true),false)==q}
+    assert step(0,true,40)==39
+    assert step(39,false,40)==0
+    for q in 0u64..40u64 {assert step(step(q,true,40),false,40)==q}
 }
 
-fn distance(n:u64) -> f32 { n.to_f32()/40.0 }
-fn amplitude(duration:u64,small:bool) -> f32 {
-    1.0+std.f32.sqrt(duration.to_f32()/18360.0)*(if small {8.0} else {18.0})
+fn distance(n:u64,total:u64) -> f32 { n.to_f32()/total.to_f32() }
+fn amplitude(duration:u64,small:bool,longest:u64) -> f32 {
+    1.0+std.f32.sqrt(duration.to_f32()/longest.to_f32())*(if small {8.0} else {18.0})
 }
 test "distance is linear and latency scales by square root" {
-    assert distance(0)==0.0 && distance(20)==0.5 && distance(40)==1.0
-    assert amplitude(4590,false)==10.0
-    assert amplitude(18360,false)==19.0
-    assert amplitude(18360,true)==9.0
+    assert distance(0,40)==0.0 && distance(20,40)==0.5 && distance(40,40)==1.0
+    assert amplitude(4590,false,18360)==10.0
+    assert amplitude(18360,false,18360)==19.0
+    assert amplitude(18360,true,18360)==9.0
+}
+
+test "all pages cover every model exactly once" {
+    for n in 1u64..60u64 {
+        for phone in [false,true] {
+            let cap=capacity(n,phone)
+            let pages=(n+cap-1)/cap
+            let seen=0u64
+            for p in 0u64..pages {
+                let size=visible(n,cap,p)
+                assert size>=1 && size<=8
+                if phone {assert size<=5}
+                seen+=size
+            }
+            assert seen==n
+            assert step(pages-1,false,pages)==0
+        }
+    }
+}
+test "ranking uses exact accuracy, ties preserve input order" {
+    provide {std.sys.SystemFs} {
+        let lanes:Vec<Lane> =std.json.decode(std.sys.Fs.read_text("replay.json") ?? "") ?? []
+        let expanded:Vec<Lane> =[]
+        for i in 0u64..12u64 {expanded.push(lanes[i%5].clone())}
+        let r=index_run(expanded,false,false,true)
+        assert r.order.len()==12
+        assert r.order[0]==0 && r.order[1]==4 && r.order[2]==5
+        for i in 1u64..12u64 {
+            assert !ahead(expanded[r.order[i]],expanded[r.order[i-1]])
+        }
+    }
+}
+test "version suffix survives shortened label" {
+    assert compact("A very long multilingual display name v01",1,10).ends_with("v01")
+    assert compact("A very long multilingual display name v02",2,10).ends_with("v02")
+    assert distance(7,14)==0.5
+    assert step(12,false,13)==0
 }

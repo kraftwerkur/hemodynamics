@@ -12,7 +12,27 @@ connection is needed.
 
 [40 seconds](docs/running.png) | [Final](docs/final.png) | [Answer](docs/answer.png) | [Phone width](docs/narrow.png)
 
-## Read the race
+## Replay another run
+
+    uv run --offline --no-project monitor/import.py results.csv run.json
+    ./hd --replay run.json
+    ./hd --replay run.json --phone
+
+The importer reads the report CSV columns model, category, case, score,
+seconds, question, reference and answer. Include the version in the model
+name or the optional model_version column. Each model and case pair must be
+unique. Keep case IDs, prompts and references consistent across models.
+Rows are in completion order within a model. The replay uses the union of
+recorded case IDs. A missing reply shows as "No recorded answer" and never
+counts as a failure. Questions missing from every row cannot be inferred.
+
+Up to eight models fit on desktop. The narrow layout uses four per page
+above five models. Tab, Up/Down, the wheel or the arrows around the page
+number change pages. Runs above eight models start with the best final
+exact accuracy. Ties keep input order. Shortened labels keep the version
+suffix and a number matching the full name in the scrollable answer list.
+
+## Read the Precision 40 race
 
 - Each completion fills another 1/40 of a vessel. All five clocks start together.
   The clocks add each model's request times, including CLI startup but excluding
@@ -42,7 +62,7 @@ LLVM_ROOT to the LLVM prefix containing bin/clang and put the isolated Blood
     ./hd --build
     ./hd
 
-Use ./hd --phone for a 600?1080 desktop window or ./hd --at-40 to start paused
+Use ./hd --phone for a 600x1080 desktop window or ./hd --at-40 to start paused
 at 40 seconds. On Debian and Ubuntu, hd may already mean hexdump. Use ./hd
 from this directory to avoid a collision.
 
@@ -57,12 +77,13 @@ No C++ program runs or builds with the app. The evaluator stays on 0.0.21.
     (cd monitor && ./sandbox blood check && ./sandbox blood test)
     ./hd --audit && ./hd --phone --audit
     ./hd --bench && ./hd --phone --bench
+    uv run --offline --no-project monitor/test_layout.py
 
 The audit renders each question at both scroll limits. The benchmark measures
 300 unpaced window updates from Blood, excluding startup. Normal playback is
 paced. These are application rates, not display refresh rates.
 Run ./hd --captures to write PNGs under monitor/film/studio. The silent demo
-cuts from a 4? replay starting at 42 seconds to question 23 at 110 seconds.
+cuts from a 4x replay starting at 42 seconds to question 23 at 110 seconds.
 
     ./hd --movie | ffmpeg -f rawvideo -pix_fmt bgra -s 1280x720 -framerate 30 -i - -an -c:v libx264 -pix_fmt yuv420p demo.mp4
 
