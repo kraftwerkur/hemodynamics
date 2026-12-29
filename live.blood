@@ -1,0 +1,45 @@
+namespace evalbench
+
+@derive(std.Json)
+pub struct Message {
+    role: str
+    content: str
+}
+
+@derive(std.Json)
+pub struct Request {
+    model: str
+    messages: Vec<Message>
+    max_tokens: u64
+    temperature: f64
+}
+
+pub fn requests(q: Vec<Case>, model: str) -> str {
+    let out = ""
+    for item in q {
+        let msg = Message { role: "user", content: item.question.clone() }
+        let req = Request { model: model.clone(), messages: [move msg], max_tokens: 128, temperature: 0.0 }
+        out.push(std.json.encode(req))
+        out.push("\n")
+    }
+    out
+}
+
+pub fn replies(q: Vec<Case>, raw: str) -> Vec<Answer> fails { std.json.Bad } {
+    let bytes = std.bytes.of_str(raw)
+    let root = std.json.Cursor.new(bytes)
+    let answers: Vec<Answer> = []
+    for i in 0..q.len() {
+        let row = root.index(i)?
+        let body = row.field("body")?
+        let output = body.field("choices")?.index(0)?.field("message")?.field("content")?.as_str()?
+        let tokens: Option<u64> = .None
+        if body.get_field("usage")? is .Some(u) {
+            let n = u.u64_or("total_tokens", 0) ?? 0
+            if n > 0 { tokens = .Some(n) }
+        }
+        let ms = row.field("seconds")?.as_f64()? * 1000.0
+        answers.push(Answer { id: q[i].id.clone(), output: move output, latency_ms: .Some(ms), tokens: tokens, cost: .None })
+    }
+    answers
+}
