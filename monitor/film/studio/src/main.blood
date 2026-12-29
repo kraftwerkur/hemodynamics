@@ -180,5 +180,24 @@ fn side(mut v: ui.View<Msg>, s: State, w: f32) {
                 }
             }
         }
+        let q = s.lanes[0].points[s.selected]
+        v.col("inspect${s.selected}",ui.Box { w: .Fill, gap: 9.0, style: card(mut v) }) { mut v =>
+            text(mut v,"heading","Answer autopsy",0xedf8f7u32,1.45)
+            text(mut v,"id",q.id,tint(0),0.95)
+            text(mut v,"prompt",q.prompt,0xedf8f7u32,1.0)
+            text(mut v,"expected","EXPECTED",0x9cb7bdu32,0.88)
+            text(mut v,"ref",q.expected,tint(0),1.1)
+            for i in 0u64..5u64 {
+                let d = s.lanes[i]
+                let point = d.points[s.selected]
+                v.col("response$i",ui.Box { w: .Fill, gap: 4.0 }) { mut v =>
+                    v.row("meta",ui.Box { w: .Fill,gap: 12.0 }) { mut v =>
+                        text(mut v,"model",d.name,tint(i),1.0)
+                        text(mut v,"status",point.status,if point.status=="MISS" { 0xff916fu32 } else { 0x9cb7bdu32 },0.9)
+                    }
+                    text(mut v,"reply",point.reply,0xedf8f7u32,1.0)
+                }
+            }
+        }
     }
 }
