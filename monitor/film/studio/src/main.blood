@@ -108,10 +108,11 @@ fn draw(s: State, mut v: ui.View<Msg>) {
         }
         text(mut v,"status","PRECISION 40   /   REPLAY   /   ${s.elapsed/1000}s",tint(0),1.0)
         v.scroll("body",ui.Box { w: .Fill, h: .Fill }) { mut v =>
-            if small { lanes(mut v,s,w,true) }
+            if small { v.col("stack",ui.Box { w: .Fill, gap: 16.0 }) { mut v => lanes(mut v,s,w,true); side(mut v,s,w) } }
             else {
                 v.row("panels",ui.Box { gap: 18.0 }) { mut v =>
                     lanes(mut v,s,w*0.66,false)
+                    side(mut v,s,w*0.34-18.0)
                 }
             }
         }
@@ -147,5 +148,37 @@ pub fn main() -> u8 {
         if lanes.len()!=5 { return 3 }
         let phone = std.os.args().contains("--phone")
         ui.run("Hemodynamics",if phone { 430.0 } else { 1440.0 },if phone { 840.0 } else { 900.0 },State { lanes: move lanes },draw,on)
+    }
+}
+
+fn side(mut v: ui.View<Msg>, s: State, w: f32) {
+    v.col("side",ui.Box { w: ui.Sizing.fixed(w), gap: 14.0 }) { mut v =>
+        v.col("race",ui.Box { w: .Fill, gap: 12.0, style: card(mut v) }) { mut v =>
+            text(mut v,"raceTitle","Model race",0xedf8f7u32,1.45)
+            text(mut v,"units","TOTAL SECONDS   /   SHORTEST FIRST",tint(0),0.87)
+            for rank in 0u64..5u64 {
+                for i in 0u64..5u64 {
+                    let d = s.lanes[i]
+                    let place: u64 = 0
+                    for j in 0u64..5u64 {
+                        if s.lanes[j].total<d.total || (s.lanes[j].total==d.total && j<i) { place+=1 }
+                    }
+                    if place==rank {
+                        v.row("runner$i",ui.Box { w: .Fill, gap: 8.0 }) { mut v =>
+                            v.text_box("label","${rank+1}  ${d.name}",ui.Sizing.fixed(92.0),.Hug,style(mut v,0xedf8f7u32,1.0))
+                            v.canvas("time",ui.Size { w: w-207.0,h: 20.0 }) { mut c,_ =>
+                                let span = w-215.0
+                                let elapsed = if s.elapsed<d.total { s.elapsed } else { d.total }
+                                let x = 4.0+span*elapsed.to_f32()/173655.0
+                                mark(mut c,4.0,10.0,span+4.0,10.0,0x294049u32,4.0)
+                                mark(mut c,4.0,10.0,x,10.0,tint(i),4.0)
+                                mark(mut c,x,10.0,x+0.1,10.0,tint(i),8.0)
+                            }
+                            text(mut v,"sum",d.time,tint(i),1.05)
+                        }
+                    }
+                }
+            }
+        }
     }
 }
