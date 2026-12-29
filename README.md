@@ -1,164 +1,68 @@
-![Hemodynamics opening title](docs/opening.png)
+![Five Arteries: five AI models racing through 40 questions](docs/demo.png)
 
 # Hemodynamics
 
-**AI model testing, written in Blood**
+**AI model testing you can watch. Written in [Blood](https://github.com/anomalyco/blood).**
 
-Five Arteries replays Precision 40 in a native Linux window. The five models
-answered 40 questions each. All 200 replies are recorded. No model or network
-connection is needed.
+Give several AI models the same questions, score every reply, then replay the
+whole run as a race. Each model is a glass vessel that fills as it answers.
+Each peak is one reply, and a tall peak was a slow one. A white X is a miss.
+Click any peak to read the question, the expected answer and what each model said.
 
-![Replay after 64 seconds](docs/demo.png)
+| Mid-race | Finish | One question, every reply |
+| --- | --- | --- |
+| ![Mid-race](docs/running.png) | ![Finish](docs/final.png) | ![Answer panel](docs/answer.png) |
 
-[40 seconds](docs/running.png) | [Final](docs/final.png) | [Answer](docs/answer.png) | [Phone width](docs/narrow.png)
+## What it does
 
-## Replay another run
+- **Scores** replies in one small program, `hd`: run, show, compare, HTML report.
+- **Flags regressions** between two runs in accuracy, speed, tokens and cost.
+- **Replays** any recorded run, with any number of models and questions.
+- **Keeps gaps honest.** A value nobody measured shows as unknown, never zero.
+  A missing reply is never counted as a wrong one.
+- **Works offline.** Replay and scoring need no account, key or network.
 
-    uv run --offline --no-project monitor/import.py results.csv run.json
-    ./hd --replay run.json
-    ./hd --replay run.json --phone
+## The included run: Precision 40
 
-The importer reads the report CSV columns model, category, case, score,
-seconds, question, reference and answer. Include the version in the model
-name or the optional model_version column. Each model and case pair must be
-unique. Keep case IDs, prompts and references consistent across models.
-Rows are in completion order within a model. The replay uses the union of
-recorded case IDs. A missing reply shows as "No recorded answer" and never
-counts as a failure. Questions missing from every row cannot be inferred.
+Five models, 40 questions each, 200 recorded replies. 34 questions have one
+exact answer. Six are explanations, judged out of 10.
 
-Up to eight models fit on desktop. The narrow layout uses four per page
-above five models. Tab, Up/Down, the wheel or the arrows around the page
-number change pages. Runs above eight models start with the best final
-exact accuracy. Ties keep input order. Shortened labels keep the version
-suffix and a number matching the full name in the scrollable answer list.
+| Model | Exact answers right | Middle reply time | Explanations |
+| --- | --- | --- | --- |
+| Haiku | 34 of 34 | 1.68 s | 9.83 |
+| Opus | 30 of 34 | 1.58 s | 10.00 |
+| Sonnet | 16 of 34 | 1.79 s | 9.83 |
+| Luna | 14 of 34 | 1.88 s | 8.83 |
+| Astra | 34 of 34 | 3.87 s | 10.00 |
 
-## Read the Precision 40 race
+Read this as a demo, not a ranking. Each question was asked once, and the exact
+score is strict: a right answer wrapped in extra words counts as a miss.
+Times include starting the command-line client. Tokens and cost were not measured.
 
-- Each completion fills another 1/40 of a vessel. All five clocks start together.
-  The clocks add each model's request times, including CLI startup but excluding
-  judging and the bridge. Original requests could overlap.
-- Every peak represents one reply. Its amplitude above the baseline grows with
-  the square root of response time relative to 18.36 seconds, the longest reply.
-  A black mark with a white X means a miss.
-- Accuracy uses completed exact checks only (34 per model at the finish).
-  A dash means none yet. Six explanations count toward distance but never
-  toward exact accuracy. The answer panel identifies judged and unscored rows.
-  Tokens and cost were not measured. See the [recording format](docs/recording.md).
+## Run it
 
-Press P or Space to pause, resume or replay. Click a peak or press Enter to
-inspect a question across all five models. Left and Right step through questions.
-Scroll or use Up and Down for long replies. Escape closes the answer, then the
-window. The bottom controls work with the mouse.
-
-## Install and run
-
-Use Linux x86-64 with X11 or WSLg on display :0, bubblewrap, taskset,
-SDL2 and Cairo development files, Liberation Serif, Sans and Mono, and the
-offline Bloodshot 0.1.1 bundle. Set BLOODSHOT to its root (blood, work and deps),
-LLVM_ROOT to the LLVM prefix containing bin/clang and put the isolated Blood
-0.0.21 bl wrapper on PATH. See [build pins](monitor/version.txt).
+It needs Linux x86-64 (or WSLg on Windows), Blood and an offline Bloodshot
+0.1.1 bundle. This is an early release and setup takes several steps:
+see [Install and run](docs/guide.md#install-and-run).
 
     bl test && bl build -o evalbench
     ./hd --build
     ./hd
 
-Use ./hd --phone for a 600x1080 desktop window or ./hd --at-40 to start paused
-at 40 seconds. On Debian and Ubuntu, hd may already mean hexdump. Use ./hd
-from this directory to avoid a collision.
+On Debian and Ubuntu `hd` can already mean hexdump, so use `./hd` from this folder.
 
-Blood 0.0.23 controls replay, layout, animation and interaction. A small C
-binding exposes SDL2 events and Cairo drawing primitives. The original glass,
-room, reflections and drop are pre-rendered PNG layers. Blood clips the liquid
-layers to completed distance and draws live pulses, glints, misses and labels.
-The evaluator stays on Blood 0.0.21. C++ is used only to generate the artwork and is not part of the app.
+## How it is made
 
-To rebuild every layout and the drop, run `tools/rebuild-art` with a C++17 compiler, pkg-config, Cairo and ImageMagick 7.
+Blood runs the scoring, the replay, the layout and the controls. A small C file
+connects it to SDL2 and Cairo for the window. The glass and liquid are PNG
+layers painted ahead of time by a C++ tool in `tools/`. Small Python scripts
+import recordings and check the results.
 
-## Window checks
+- [Full guide](docs/guide.md): your own runs, controls, scoring rules, live runs, checks
+- [Recording format](docs/recording.md)
+- [Timing measurements](docs/measurements.txt)
 
-    (cd monitor && ./sandbox blood check && ./sandbox blood test)
-    ./hd --audit && ./hd --phone --audit
-    ./hd --bench && ./hd --phone --bench
-    uv run --offline --no-project monitor/test_layout.py
+## Licence
 
-The audit renders each question at both scroll limits. The benchmark measures
-300 unpaced window updates from Blood, excluding startup. Normal playback is
-paced. These are application rates, not display refresh rates.
-Run ./hd --captures to write PNGs under monitor/film/studio. The silent demo
-cuts from a 4x replay starting at 42 seconds to question 23 at 110 seconds.
-
-    ./hd --movie | ffmpeg -f rawvideo -pix_fmt bgra -s 1280x720 -framerate 30 -i - -an -c:v libx264 -pix_fmt yuv420p demo.mp4
-
-## Offline scoring
-
-    ./hd run examples/bench.json examples/answers.json first.json
-    ./hd show first.json
-    ./hd html first.json results.html
-
-Open results.html locally. Use new output filenames since writes replace files.
-Each benchmark row has id, question, metric and expected. IDs must be unique,
-nonempty strings in identical order in both files. Each answer has id, output,
-latency_ms, tokens and cost (USD). Use null for unknown measurements.
-
-Exact (exact) and accuracy trim and lowercase. Keyword (keyword) averages
-case-insensitive substring hits for terms separated by |. Empty expectations,
-judge, regex and other unsupported rules are unscored. The installed distribution
-documents regex as a separate package but does not include it. Scores in the
-run file use the original defaults of 1000 ms, 4000 tokens and USD 0.10.
-Quality averages scored cases. Only accuracy rows feed accuracy comparison.
-A missing resource measurement makes its run mean unknown.
-
-## Optional live run
-
-Use a trusted, keyless OpenAI-compatible chat completions endpoint. Set MODEL
-and URL to the model ID and full endpoint. The isolated compiler has no network.
-Blood formats requests and reads replies. The shell helper only sends them
-sequentially with curl and records elapsed seconds. It sends the questions
-to the selected endpoint. Keep replies in order. No price is inferred.
-
-    ./hd requests examples/bench.json "$MODEL" > requests.jsonl &&
-    ./post.sh "$URL" < requests.jsonl > raw.json &&
-    ./hd replies examples/bench.json raw.json > answers.json &&
-    ./hd run examples/bench.json answers.json second.json &&
-    ./hd compare first.json second.json
-
-Compare uses relative changes in raw means. Thresholds are 5% for accuracy,
-10% for latency, 15% for tokens and 20% for cost. Higher accuracy is better.
-Severity rises at 1.5 and 2 times the threshold. Unknown or nonpositive
-baselines do not yield a percentage.
-
-## Reproduce the checks
-
-From the project root, run the Blood tests, build the evaluator, then run the canned bridge test as a script.
-
-    bl test
-    bl build -o evalbench
-    uv run --offline --no-project bridge/test_recording.py
-
-Check every replay boundary against the original CSV with
-
-    uv run --offline --no-project monitor/check.py results.csv
-
-
-![Scoring times in milliseconds](docs/speed.svg)
-
-[Five trials on the same Linux machine](docs/measurements.txt), median
-milliseconds. Blood launches the evaluator binary directly. Evalbench
-starts via uv and imports its database libraries. These are offline CLI
-measurements. They exclude window startup and model inference.
-
-Set REF to an EvalBench checkout at 3827c0a with its existing uv environment.
-
-    uv run --offline --no-project "$REF/.venv/bin/python" proof/check.py "$REF"
-
-The proof calls original Python calculators with in-memory case lookup,
-including SQL query construction but no database I/O. It treats unavailable
-judges and absent cost as null before calling calculators. It checks full
-JSON outputs, changed answers, mismatched files and a mixed regression.
-Five alternating process launches measure startup (usage vs imports) and
-end-to-end read, score and save for 20,000 synthetic rows. Python includes
-uv and ORM imports. This compares two workflows, not language speed.
-Source counts include tests embedded in Blood and the curl helper, exclude
-the proof harness, and count the full Python package and calculators separately.
-
-No Telegram, webhooks, login storage, prompt editor or job queue.
+[MIT](LICENSE). Blood, Bloodshot, SDL2, Cairo and the fonts are separate
+projects with their own licences and are not included here.
