@@ -1,0 +1,6 @@
+[
+ {"id":"a","question":"What is 2 + 2? Reply with one digit.","metric":"exact","expected":"4"},
+ {"id":"b","question":"Capital of France? One word.","metric":"accuracy","expected":"Paris"},
+ {"id":"c","question":"Name both poles of Earth.","metric":"keyword","expected":"north|south"},
+ {"id":"d","question":"Describe spring in one word.","metric":"judge","expected":""}
+]

@@ -1,0 +1,6 @@
+[
+ {"id":"a","output":" 4 ","latency_ms":2000,"tokens":800,"cost":0.02},
+ {"id":"b","output":"PARIS","latency_ms":50,"tokens":4200,"cost":0.12},
+ {"id":"c","output":"North Pole","latency_ms":0,"tokens":0,"cost":0},
+ {"id":"d","output":"Green","latency_ms":300,"tokens":5,"cost":null}
+]
