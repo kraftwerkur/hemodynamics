@@ -40,6 +40,10 @@ Read this as a demo, not a ranking. Each question was asked once, and the exact
 score is strict: a right answer wrapped in extra words counts as a miss.
 Times include starting the command-line client. Tokens and cost were not measured.
 
+These questions are also too easy to separate the strongest models. Haiku and Astra
+both got every one right, so this run says nothing about how far apart they are on
+hard work. A harder question set is being built.
+
 ## Run it
 
 It needs Linux x86-64 (or WSLg on Windows), Blood and an offline Bloodshot
