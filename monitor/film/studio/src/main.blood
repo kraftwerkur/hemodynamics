@@ -6,264 +6,374 @@ struct Point { id: str, prompt: str, expected: str, reply: str, status: str, dur
 struct Reading { passes: str, pct: str, speed: str, grade: str }
 @derive(std.Json)
 struct Lane { samples: Vec<Reading>, name: str, hits: u64, pct: str, speed: str, grade: str, total: u64, time: str, points: Vec<Point> }
-@derive(Copy, Eq) enum Msg { Play, Next, Prev, Tick(u64), Quit }
-struct State { lanes: Vec<Lane>, playing: bool = false, elapsed: u64 = 173655, start: u64 = 0, selected: u64 = 22 }
-
-fn tint(i: u64) -> u32 {
-    match i { 0 => 0x60f4cbu32, 1 => 0xffb873u32, 2 => 0x91b4ffu32, 3 => 0xed9aeau32, _ => 0xe1f87au32 }
+extern service Surface {
+    fn event() -> i32 = "hd_event"
+    fn sleep(ms:u32) = "hd_sleep"
+    fn capture(path:std.ffi.CStr) -> i32 = "hd_capture"
+    fn raw() -> i32 = "hd_raw"
+    fn clip(x:f32,y:f32,w:f32,h:f32) = "hd_clip"
+    fn open(w:i32,h:i32) -> i32 = "hd_open"
+    fn load(i:u64,path:std.ffi.CStr) -> i32 = "hd_load"
+    fn blit(i:u64,x:f32,y:f32,w:f32,h:f32,clip:f32,alpha:f32) = "hd_blit"
+    fn shape(mode:i32,x:f32,y:f32,a:f32,b:f32,size:f32,col:u32,alpha:f32) = "hd_shape"
+    fn label(data:[u8],x:f32,y:f32,size:f32,sx:f32,face:i32,col:u32,alpha:f32,align:f32) -> f32 = "hd_text"
+    fn present() -> i32 = "hd_present"
+    fn close() = "hd_close"
 }
-fn style(mut v: ui.View<Msg>, rgb: u32, z: f32) -> ui.StyleId {
-    v.style(ui.Style { color: .Some(ui.Color.from_rgb(rgb,1.0)), font: ui.Font { scale: z, explicit_face: true, face: if z>=1.2 { ui.FACE_BOLD } else { ui.FACE_MONO } } })
+fn art(n:bool) -> bool needs { Surface } {
+    if Surface.load(0,if n { c"art/n0.png" } else { c"art/w0.png" })==0 { return false }
+    if Surface.load(1,if n { c"art/n1.png" } else { c"art/w1.png" })==0 { return false }
+    if Surface.load(2,if n { c"art/n2.png" } else { c"art/w2.png" })==0 { return false }
+    if Surface.load(3,if n { c"art/n3.png" } else { c"art/w3.png" })==0 { return false }
+    if Surface.load(4,if n { c"art/n4.png" } else { c"art/w4.png" })==0 { return false }
+    if Surface.load(5,if n { c"art/n5.png" } else { c"art/w5.png" })==0 { return false }
+    Surface.load(6,c"art/drop.png")==1
 }
-fn card(mut v: ui.View<Msg>) -> ui.StyleId {
-    v.style(ui.Style { bg: .Some(ui.Color.from_rgb(0x0d1f26u32,1.0)), radius: 12.0, pad: ui.Insets.all(14.0) })
+fn label(s:str,x:f32,y:f32,z:f32,face:i32,col:u32) needs { Surface } {
+    let _ = Surface.label(std.bytes.of_str(s),x,y,z,if face==0 {0.84} else {1.0},face,col,1.0,0.5)
 }
-fn sans(mut v: ui.View<Msg>, rgb: u32, z: f32) -> ui.StyleId {
-    v.style(ui.Style { color: .Some(ui.Color.from_rgb(rgb,1.0)), font: ui.Font { scale: z, explicit_face: true, face: if z>=1.15 { ui.FACE_BOLD } else { ui.FACE_REGULAR } } })
+fn stroke(x:f32,y:f32,a:f32,b:f32,width:f32) needs { Surface } {
+    Surface.shape(1,x,y,a,b,width,0xffefe2u32,0.94)
 }
-fn text(mut v: ui.View<Msg>, id: str, label: str, rgb: u32, scale: f32) {
-    let st = if id=="prompt" || id=="info" || id=="subtitle" || id=="reply" || id=="model" || id=="name" { sans(mut v,rgb,scale) } else { style(mut v,rgb,scale) }
-    v.text(id,label,st)
+fn center(i:u64,t:f32,w:f32) -> f32 {
+    let k=i.to_f32()-2.0
+    w*0.5+w*k*0.186*(0.32+0.68*t*t*(3.0-2.0*t))+(if w<800.0 {12.0} else {37.0})*std.f32.sin(6.0*t+k*0.8)*(1.0-t)
 }
-fn mark(mut c: ui.canvas.Ctx, x: f32,y: f32,a: f32,b: f32, color: u32, width: f32) {
-    c.line(ui.canvas.Pt.new(x,y),ui.canvas.Pt.new(a,b),ui.canvas.StrokeStyle { width, ink: ui.Color.from_rgb(color,1.0), caps: ui.CAP_ROUND })
+fn count(l:Lane,ms:u64) -> u64 {
+    let n=0u64
+    for p in l.points { if p.end<=ms { n+=1 } }
+    n
 }
-fn halo(mut c: ui.canvas.Ctx, x: f32,y: f32,a: f32,b: f32, color: u32, width: f32, alpha: f32) {
-    c.line(ui.canvas.Pt.new(x,y),ui.canvas.Pt.new(a,b),ui.canvas.StrokeStyle { width, ink: ui.Color.from_rgb(color,alpha), caps: ui.CAP_ROUND })
-}
-fn wave(mut v: ui.View<Msg>, s: State, i: u64, w: f32, h: f32) {
-    // Keep each pass below the native 256-stroke canvas limit.
-    v.stack("signal",ui.Box { w: ui.Sizing.fixed(w),h: ui.Sizing.fixed(h) }) { mut v =>
-        layer(mut v,s,i,w,h,0,8.5,0.018)
-        layer(mut v,s,i,w,h,1,5.0,0.045)
-        layer(mut v,s,i,w,h,2,1.9,1.0)
+fn scene(lanes:Vec<Lane>,ms:u64,w:f32,h:f32) needs { Surface } {
+    let small=w<800.0
+    let top:f32=if small {195.0} else {116.0}
+    let end:f32=if small {840.0} else {480.0}
+    Surface.blit(0,0.0,0.0,w,h,h,1.0)
+    for i in 0u64..5u64 {
+        let l=lanes[i]
+        let n=count(l,ms)
+        let t=distance(n)
+        // Ripple and glints follow only recorded completions.
+        let pulse=if n==0 {0.0f32} else {std.f32.max(0.0,1.0-(ms-l.points[n-1].end).to_f32()/400.0)}
+        let y=top+t*(end-top)
+        let x=center(i,t,w)
+        let r=w*(0.012+0.039*t)
+        if n>0 {
+            Surface.blit(i+1,0.0,0.0,w,h,if n==40 {h} else {y},1.0)
+            Surface.shape(3,x,y,r*(2.8+pulse),r*(2.8+pulse),0.0,0xff0801u32,0.95)
+            Surface.shape(2,x,y,r*0.9,r*0.26,0.0,0xff4124u32,1.0)
+            Surface.shape(2,x,y-1.5,r*0.82,r*0.21,0.0,0xb00000u32,1.0)
+            stroke(x-r*0.5,y,x-r*0.1,y,1.6)
+        }
+        for k in 0u64..36u64 {
+            let f=k.to_f32()
+            let phase=f*0.618+ms.to_f32()*0.000036
+            let pos=phase-std.f32.floor(phase)
+            if pos<t {
+                let xx=center(i,pos,w)+(0.009+0.03*pos)*w*std.f32.sin(f*71.0)
+                Surface.shape(2,xx,top+pos*(end-top),0.84,1.36,0.0,0xffdfc9u32,0.53)
+            }
+        }
+        let misses=0u64
+        for j in 0u64..n {
+            let p=l.points[j]
+            let pos=(j.to_f32()+0.5)/40.0
+            let u=center(i,pos,w)
+            let v=top+pos*(end-top)
+            let amp=amplitude(p.duration,small)
+            let age=(ms-p.end).to_f32()
+            if age<550.0 { Surface.shape(3,u,v,90.0,90.0,0.0,0xff3911u32,1.0-age/550.0) }
+            let a=center(i,pos-0.0125,w)
+            let d=center(i,pos+0.0125,w)
+            let dy=(end-top)/80.0
+            stroke(a,v-dy,u-1.0,v-1.5,1.1)
+            stroke(u-1.0,v-1.5,u+amp,v,1.5)
+            stroke(u+amp,v,u-amp*0.34,v+1.6,1.2)
+            stroke(u-amp*0.34,v+1.6,d,v+dy,1.1)
+            if p.status=="MISS" {
+                misses+=1
+                let mx=u-(if small {8.0} else {13.0})
+                Surface.shape(2,mx,v,6.5,dy,0.0,0x070004u32,1.0)
+                stroke(mx-2.7,v-2.7,mx+2.7,v+2.7,1.7)
+                stroke(mx+2.7,v-2.7,mx-2.7,v+2.7,1.7)
+            }
+        }
+        let cx=center(i,1.0,w)
+        label(l.name,cx,end+50.0,if small {24.0} else {28.0},3,0xffeee3u32)
+        label(l.samples[n].pct,cx,end+(if small {89.0} else {102.0}),if small {32.0} else {53.0},0,0xffeee3u32)
+        label("$n/40",cx,end+125.0,18.0,1,0xffd4c4u32)
+        label("$misses MISS",cx,end+149.0,16.0,1,0xff9c87u32)
     }
 }
-fn layer(mut v: ui.View<Msg>, s: State, i: u64, w: f32, h: f32, pass: u64, thick: f32, alpha: f32) {
-    v.canvas("trace$pass",ui.Size { w,h }) { mut c,_ =>
-        let dx = w/40.0
-        let y = h*0.5
-        if pass==0 {
-            for k in 0u64..20u64 {
-                let x = k.to_f32()*dx*2.0
-                mark(mut c,x,0.0,x,h,0x19363fu32,1.0)
-            }
-            for k in 1u64..4u64 {
-                let yy = k.to_f32()*y*0.5
-                mark(mut c,0.0,yy,w,yy,0x25414au32,1.0)
-            }
-            let sel = (s.selected.to_f32()+0.5)*dx
-            halo(mut c,sel,4.0,sel,h-4.0,0xecffffu32,8.0,0.035)
-            mark(mut c,sel,4.0,sel+0.05,4.0,0xedf8f7u32,4.6)
+fn box(x:f32,y:f32,w:f32,h:f32,col:u32,alpha:f32) needs { Surface } {
+    Surface.shape(0,x,y,w,h,0.0,col,alpha)
+}
+fn width(s:str,size:f32) -> f32 needs { Surface } {
+    Surface.label(std.bytes.of_str(s),0.0,0.0,size,1.0,2,0u32,0.0,0.0)
+}
+fn row(s:str,x:f32,y:f32,size:f32,limit:f32,col:u32) needs { Surface } {
+    let len=width(s,size)
+    let _=Surface.label(std.bytes.of_str(s),x,y,size,if len>limit {limit/len} else {1.0},2,col,1.0,0.0)
+}
+fn paragraph(s:str,x:f32,y:f32,size:f32,limit:f32,col:u32) -> f32 needs { Surface } {
+    let yy=y
+    for part in std.text.split(s,"\n") {
+        let line=""
+        for word in std.text.split(part," ") {
+            let next=if line=="" {"$word"} else {"$line $word"}
+            if line!="" && width(next,size)>limit {
+                row(line,x,yy,size,limit,col)
+                yy+=size+5.0
+                line="$word"
+            } else {line=next}
         }
-        for k in 0u64..40u64 {
-            let p = s.lanes[i].points[k]
-            if p.end <= s.elapsed {
-                let x = k.to_f32()*dx
-                let dir: f32 = if p.status=="MISS" { 1.0 } else { -1.0 }
-                let a = y+dir*(y-3.0)*std.f32.sqrt(p.duration.to_f32()/18360.0)
-                let col = tint(i)
-                halo(mut c,x,y,x+dx*0.31,y,col,thick,alpha)
-                halo(mut c,x+dx*0.31,y,x+dx*0.5,a,col,thick,alpha)
-                halo(mut c,x+dx*0.5,a,x+dx*0.69,y,col,thick,alpha)
-                halo(mut c,x+dx*0.69,y,x+dx,y,col,thick,alpha)
-                if pass==2 && (p.status=="JUDGED" || p.status=="UNSCORED") {
-                    mark(mut c,x+dx*0.5,a,x+dx*0.5,a+0.5,col,5.0)
-                    mark(mut c,x+dx*0.5,a,x+dx*0.5,a+0.5,0x0d1f26u32,2.7)
-                }
-            }
+        row(line,x,yy,size,limit,col)
+        yy+=size+5.0
+    }
+    yy
+}
+fn answer(lanes:Vec<Lane>,q:u64,w:f32,h:f32,offset:f32,reveal:f32) -> f32 needs { Surface } {
+    let small=w<800.0
+    let x:f32=if small {22.0} else {555.0}
+    let y:f32=if small {353.0} else {90.0}
+    let a=w-x-(if small {22.0} else {62.0})
+    let dx:f32=if small {300.0} else {278.0}
+    let dy:f32=if small {210.0} else {354.0}
+    let z=(if small {266.0f32} else {502.0f32})*(0.24+0.76*reveal)
+    box(0.0,0.0,w,h,0x050002u32,0.94*reveal)
+    box(0.0,h-226.0,w,226.0,0x050002u32,0.98*reveal)
+    Surface.shape(3,dx,dy,z,z,0.0,0xff1202u32,0.68)
+    box(dx-1.0,75.0,2.0,dy-75.0,0xf0250cu32,1.0)
+    if !small {
+        for k in 1u64..6u64 {
+            let r=(6.0-k.to_f32())*43.0
+            Surface.shape(2,dx,613.0,r,r*0.12,0.0,0xff3210u32,0.5)
+            Surface.shape(2,dx,613.0,r-3.0,r*0.12-1.0,0.0,0x090000u32,1.0)
         }
     }
-}
-fn lanes(mut v: ui.View<Msg>, s: State, w: f32, small: bool) {
-    v.col("lanes",ui.Box { w: ui.Sizing.fixed(w), gap: 10.0 }) { mut v =>
-        if small {
-            let muted = style(mut v,0x9cb7bdu32,0.82)
-            v.row("head",ui.Box { w: .Fill, gap: 10.0 }) { mut v =>
-                v.text_box("name","  MODEL",ui.Sizing.fixed(82.0),.Hug,muted)
-                v.text_box("pct","EXACT %",.Fill,.Hug,muted)
-                v.text_box("speed","MEDIAN",ui.Sizing.fixed(60.0),.Hug,muted)
-                v.text_box("judge","JUDGE /10",ui.Sizing.fixed(66.0),.Hug,muted)
-            }
-        }
-        else {
-            let muted = style(mut v,0x9cb7bdu32,0.93)
-            v.row("head",ui.Box { w: .Fill,gap: 10.0 }) { mut v =>
-                v.text_box("name","   MODEL",ui.Sizing.fixed(130.0),.Hug,muted)
-                v.text_box("trace","RESPONSE TIME   /   QUESTION",ui.Sizing.fixed(w-477.0),.Hug,muted)
-                v.text_box("pct",if s.elapsed==173655 { "EXACT   /   34" } else { "EXACT   %" },.Fill,.Hug,muted)
-                v.text_box("speed","MEDIAN",ui.Sizing.fixed(80.0),.Hug,muted)
-                v.text_box("judge","JUDGE / 10",ui.Sizing.fixed(90.0),.Hug,muted)
-            }
-        }
-        for i in 0u64..5u64 {
-            let d = s.lanes[i]
-            let finished: u64 = 0
-            for point in d.points {
-                if point.end<=s.elapsed { finished+=1 }
-            }
-            let reading = d.samples[finished]
-            let bg = card(mut v)
-            v.col("lane$i",ui.Box { w: .Fill, gap: 5.0, style: bg }) { mut v =>
-                v.row("stats",ui.Box { w: .Fill, gap: 10.0, align: .Center }) { mut v =>
-                    let z: f32 = if small { 1.18 } else { 1.5 }
-                    if !small {
-                        v.canvas("accent",ui.Size { w: 5.0,h: 70.0 }) { mut c,_ =>
-                            mark(mut c,2.5,3.0,2.5,67.0,tint(i),3.0)
-                        }
-                    }
-                    v.col("model",ui.Box { w: ui.Sizing.fixed(if small { 68.0 } else { 100.0 }),gap: 6.0 }) { mut v =>
-                        text(mut v,"name",d.name,0xedf8f7u32,z)
-                        if !small { text(mut v,"hits",reading.passes,tint(i),0.9) }
-                    }
-                    if !small { wave(mut v,s,i,w-477.0,86.0) }
-                    v.text_box("accuracy",reading.pct,.Fill,.Hug,style(mut v,tint(i),if small { 1.3 } else { 2.0 }))
-                    v.text_box("speed",reading.speed,ui.Sizing.fixed(if small { 60.0 } else { 80.0 }),.Hug,style(mut v,0xedf8f7u32,z))
-                    v.text_box("judge",reading.grade,ui.Sizing.fixed(if small { 52.0 } else { 70.0 }),.Hug,style(mut v,0xedf8f7u32,z))
-                }
-                if small { wave(mut v,s,i,w-30.0,54.0) }
-            }
-        }
-        text(mut v,"key","Up = pass   Down = miss   Ring = judge task",tint(0),0.94)
-        text(mut v,"info","34 exact checks + 6 explanations. Taller peaks took longer.",0x9cb7bdu32,0.94)
-        text(mut v,"cost","Tokens: not measured   Cost: not measured",0x9cb7bdu32,0.94)
+    Surface.blit(6,dx-z*0.5,dy-z*0.5,z,z,z,reveal)
+    box(x,y,a,h-y-68.0,0x090507u32,0.96)
+    for j in 0u64..96u64 {
+        let f=j.to_f32()/96.0
+        box(x,y+f*(h-y-68.0),a,(h-y-68.0)/96.0+0.5,0xff8872u32,0.065*(1.0-f)*(1.0-f))
     }
-}
-fn draw(s: State, mut v: ui.View<Msg>) {
-    let width = v.width()
-    let small = width < 1120.0
-    let w = width - 52.0
-    let root = v.style(ui.Style { bg: .Some(ui.Color.from_rgb(0x071218u32,1.0)), pad: ui.Insets.all(20.0) })
-    v.col("root",ui.Box { w: .Fill, h: .Fill, gap: 10.0, style: root }) { mut v =>
-        v.key(ui.KeyIn.Char { ch: 112u32 },ui.Mods {},.Play)
-        v.key(ui.KeyIn.Right,ui.Mods {},.Next)
-        v.key(ui.KeyIn.Left,ui.Mods {},.Prev)
-        v.key(ui.KeyIn.Escape,ui.Mods {},.Quit)
-        v.row("brand",ui.Box { gap: 10.0,align: .Center }) { mut v =>
-            v.canvas("bars",ui.Size { w: 42.0,h: 38.0 }) { mut c,_ =>
-                for k in 0u64..5u64 {
-                    let x = 4.0+k.to_f32()*8.0
-                    let h = if k%2==1 { 15.0 } else { 7.0 }
-                    mark(mut c,x,19.0-h,x,19.0+h,tint(0),4.0)
-                }
-            }
-            v.col("name",ui.Box { w: .Fill,gap: 3.0 }) { mut v =>
-                text(mut v,"title","Hemodynamics",0xedf8f7u32,2.1)
-                text(mut v,"subtitle","AI model testing, written in Blood",0x9cb7bdu32,1.0)
-            }
-            if !small { text(mut v,"status",if s.elapsed==173655 { "PRECISION 40   /   REPLAY   /   END" } else { "PRECISION 40   /   REPLAY   /   ${s.elapsed/1000}s" },tint(0),1.1) }
-        }
-        let button = v.style(ui.Style { bg: .Some(ui.Color.from_rgb(0x17323au32,1.0)), color: .Some(ui.Color.from_rgb(0xe9f7f7u32,1.0)), radius: 6.0, pad: ui.Insets.all(6.0), font: ui.Font { face: ui.FACE_BOLD, scale: 1.05 } })
-        v.row("tools",ui.Box { gap: 9.0,align: .Center }) { mut v =>
-            v.button_styled("prev","<",button,.Prev)
-            text(mut v,"case",s.lanes[0].points[s.selected].id,tint(0),1.0)
-            v.button_styled("next",">",button,.Next)
-            v.button_styled("play",if s.playing { "Pause [P]" } else { "Replay [P]" },button,.Play)
-        }
-        if small { text(mut v,"status",if s.elapsed==173655 { "PRECISION 40   /   REPLAY   /   END" } else { "PRECISION 40   /   REPLAY   /   ${s.elapsed/1000}s" },tint(0),1.0) }
-        v.scroll("body",ui.Box { w: .Fill, h: .Fill }) { mut v =>
-            if small { v.col("stack",ui.Box { w: .Fill, gap: 16.0 }) { mut v => lanes(mut v,s,w,true); side(mut v,s,w) } }
-            else {
-                v.row("panels",ui.Box { gap: 18.0 }) { mut v =>
-                    lanes(mut v,s,w*0.66,false)
-                    side(mut v,s,w*0.34-18.0)
-                }
-            }
+    box(x,y,a,2.0,0xff4530u32,1.0)
+    let p=lanes[0].points[q]
+    label("ANSWER ${q+1}/40   /   ${p.id}",x+a*0.5,y+33.0,18.0,1,0xff8b75u32)
+    let bottom=h-104.0
+    Surface.clip(x,y+46.0,a,bottom-y-46.0)
+    let left=x+20.0
+    let yy=paragraph(p.prompt,left,y+70.0-offset,20.0,a-40.0,0xffeee3u32)
+    yy=paragraph("Expected    ${p.expected}",left,yy+10.0,19.0,a-40.0,0xffb49au32)
+    for l in lanes {
+        let pt=l.points[q]
+        yy+=12.0
+        let miss=pt.status=="MISS"
+        box(x+10.0,yy-21.0,a-20.0,32.0,if miss {0x730b08u32} else {0x261517u32},0.98)
+        row(l.name,left,yy+2.0,21.0,115.0,0xffeee3u32)
+        label(pt.status,x+a-76.0,yy,17.0,1,0xffb49au32)
+        if width(pt.reply,20.0)<a-305.0 && !pt.reply.contains("\n") {
+            row(pt.reply,left+130.0,yy+2.0,20.0,a-305.0,0xffeee3u32)
+            yy+=30.0
+        } else {
+            yy=paragraph(pt.reply,left,yy+36.0,19.0,a-40.0,0xffeee3u32)
         }
     }
+    Surface.clip(0.0,0.0,w,h)
+    let limit=yy+offset-bottom
+    if limit>0.0 {label("SCROLL   /   UP + DOWN",x+a*0.5,bottom+24.0,15.0,1,0xffb49au32)}
+    label("< PREV",w*0.16,h-26.0,19.0,1,0xffeee3u32)
+    label("NEXT >",w*0.5,h-26.0,19.0,1,0xffeee3u32)
+    label("CLOSE",w*0.84,h-26.0,19.0,1,0xffeee3u32)
+    if limit>0.0 {limit} else {0.0}
 }
-fn on(mut s: State, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg> {
-    match msg {
-        .Next => s.selected = (s.selected+1)%40
-        .Prev => s.selected = (s.selected+39)%40
-        .Quit => cmds.quit()
-        .Play => {
-            s.playing = !s.playing
-            if s.playing {
-                if s.elapsed>=173655 { s.elapsed=0 }
-                s.start = std.perf.now_ns()-s.elapsed*1000000
-                cmds.send(.Tick(s.start))
-            }
-        }
-        .Tick(t) => {
-            if s.playing && t==s.start {
-                s.elapsed = (std.perf.now_ns()-t)/1000000
-                if s.elapsed>=173655 { s.elapsed=173655; s.playing=false }
-                else { cmds.after(std.time.millis(80),.Tick(t)) }
-            }
-        }
+fn draw(lanes:Vec<Lane>,ms:u64,w:f32,h:f32,intro:f32,inspect:bool,q:u64,offset:f32,play:bool,reveal:f32) -> f32 needs { Surface } {
+    let small=w<800.0
+    scene(lanes,ms,w,h)
+    let limit:f32=if inspect {answer(lanes,q,w,h,offset,reveal)} else {0.0}
+    if !inspect && intro==0.0 {
+        if small {label("FILL = COMPLETED  /  PEAK = RESPONSE TIME",w*0.5,173.0,16.0,1,0xffb49au32)}
+        label("ACCURACY  /  SCORED ANSWERS ONLY",w*0.5,if small {141.0} else {49.0},17.0,1,0xffc5b5u32)
+        label("TOKENS + COST   /   not measured",w*0.5,h-66.0,16.0,1,0xe8b7aeu32)
+        box(30.0,h-55.0,w-60.0,1.0,0x713832u32,1.0)
+        label(if play {"PAUSE"} else {if ms>=173655 {"REPLAY"} else {"PLAY"}},w*0.15,h-22.0,18.0,1,0xffeee3u32)
+        label(if small {"X = MISS"} else {"FILL = COMPLETED    /    PEAK = RESPONSE TIME    /    X = MISS"},w*0.5,h-22.0,16.0,1,0xffb49au32)
+        label("ANSWERS >",w*0.84,h-22.0,18.0,1,0xffeee3u32)
     }
-    move cmds
+    if intro>0.0 {box(0.0,0.0,w,h,0x040001u32,intro*0.95)}
+    let cx:f32=if small {300.0} else {180.0}
+    let tx=cx+(w*0.5-cx)*intro
+    let ty=51.0+(h*0.54-51.0)*intro
+    let z=39.0+intro*(if small {43.0} else {123.0})
+    if intro>0.0 {Surface.shape(3,tx,ty-z*0.4,w*0.72,z*3.0,0.0,0xff1100u32,0.45*intro)}
+    for i in 0u64..16u64 {
+        let angle=i.to_f32()*0.785398
+        let r=z*(if i<8 {0.018} else {0.047})
+        let _=Surface.label(std.bytes.of_str("HEMODYNAMICS"),tx+r*std.f32.cos(angle),ty+r*std.f32.sin(angle),z,0.72,0,0xff1100u32,0.059,0.5)
+    }
+    let _=Surface.label(std.bytes.of_str("HEMODYNAMICS"),tx,ty,z,0.72,0,0xff4933u32,1.0,0.5)
+    if intro>0.7 {
+        for j in 0u64..26u64 {
+            let f=j.to_f32()/26.0
+            Surface.clip(0.0,ty+4.0+f*z*0.56,w,z*0.56/26.0)
+            let _=Surface.label(std.bytes.of_str("HEMODYNAMICS"),tx+std.f32.sin(f*113.0)*z*f*0.053,ty+5.0,-z*0.8,-0.9,0,0xff2808u32,(intro-0.7)*(1.0-f),0.5)
+        }
+        Surface.clip(0.0,0.0,w,h)
+    }
+    if intro==0.0 && (!small || !inspect) {
+        let clock=if ms==173655 {"173.655 s"} else {"${ms/1000}.${ms/100%10} s"}
+        label("PRECISION 40  /  REPLAY  $clock",if small {300.0} else {1075.0},if small {103.0} else {49.0},18.0,1,0xffeee3u32)
+    }
+    limit
 }
+fn opening(ms:u64) -> f32 {
+    if ms<800 {return 1.0}
+    if ms>=1650 {return 0.0}
+    let t=(1650-ms).to_f32()/850.0
+    t*t*(3.0-2.0*t)
+}
+fn step(q:u64,back:bool) -> u64 { (q+(if back {39u64} else {1u64}))%40 }
 pub fn main() -> u8 {
-    provide { std.sys.SystemFs, std.sys.SystemEnv, ui.WindowHost } {
-        let data = std.sys.Fs.read_text("replay.json") ?? ""
-        let lanes: Vec<Lane> = std.json.decode(data) ?? []
-        if lanes.len()!=5 { return 3 }
-        for lane in lanes {
-            if lane.points.len()!=40 || lane.samples.len()!=41 { return 3 }
-            let final = lane.samples[40]
-            if final.pct!=lane.pct || final.speed!=lane.speed || final.grade!=lane.grade || final.passes!="${lane.hits} PASS" { return 3 }
+    provide { std.sys.Host, Surface } {
+        let lanes:Vec<Lane> =std.json.decode(std.sys.Fs.read_text("replay.json") ?? "") ?? []
+        if lanes.len()!=5 {return 3}
+        for l in lanes {
+            if l.samples.len()!=41 || l.points.len()!=40 {return 3}
+            let last=l.samples[40]
+            if last.pct!=l.pct || last.speed!=l.speed || last.grade!=l.grade || last.passes!="${l.hits} PASS" {return 3}
         }
-        let phone = std.os.args().contains("--phone")
-        let at = if std.os.args().contains("--at-40") { 40000u64 } else { 173655u64 }
-        ui.run("Hemodynamics",if phone { 430.0 } else { 1440.0 },if phone { 840.0 } else { 850.0 },State { lanes: move lanes, elapsed: at },draw,on)
+        let args=std.os.args()
+        let small=args.contains("--phone")
+        let w:i32=if small {600} else {1280}
+        let h:i32=if small {1080} else {720}
+        if Surface.open(w,h)==0 {return 4}
+        defer Surface.close()
+        if !art(small) {return 5}
+        let audit=args.contains("--audit")
+        let bench=args.contains("--bench")
+        let movie=args.contains("--movie")
+        let still=args.contains("--captures")
+        let at=args.contains("--at-40")
+        let play=!at
+        let inspect=false
+        let reveal=0.0f32
+        let q=22u64
+        let offset:f32=0.0
+        let limit:f32=0.0
+        let ms=if at {40000u64} else {0u64}
+        let start=std.perf.now_ns()
+        let prev=start
+        let k=0u64
+        let intro=if at {0.0f32} else {1.0f32}
+        while true {
+            let now=std.perf.now_ns()
+            if audit {q=k/2;inspect=true;intro=0.0;offset=if k%2==1 {limit} else {0.0}}
+            else if bench {ms=k*581;intro=0.0}
+            else if movie {
+                intro=opening(k*1000/30)
+                ms=if k<50 {42000} else {if k<222 {42000+(k-50)*4000/30} else {110000}}
+                inspect=k>=222
+            } else if still {
+                intro=if k==0 {1.0} else {0.0}
+                ms=match k {0=>0,1=>64000,2=>173655,3=>110000,_=>40000}
+                inspect=k==3
+                play=k==1
+            } else {
+                // SDL key symbols for arrows use the scancode mask (1 << 30).
+                let ev=Surface.event()
+                if ev == -1 || (ev==27 && !inspect) {return 0}
+                let click=ev>=100000 && ev<3000000
+                let x=(ev-100000)%2000
+                let y=(ev-100000)/2000
+                let bar=click && y>=h-60
+                if ev!=0 {intro=0.0}
+                if inspect && (ev==27 || ev==13 || (bar && x>w*2/3)) {inspect=false; offset=0.0}
+                else if ev==1073741904 || ev==1073741903 || (bar && inspect) {
+                    q=step(q,ev==1073741904 || (bar && x<w/3))
+                    inspect=true;offset=0.0
+                } else if inspect {
+                    if ev==1073741905 {offset+=76.0;if offset>limit {offset=limit}}
+                    if ev==1073741906 {offset-=76.0;if offset<0.0 {offset=0.0}}
+                } else if ev==13 || (bar && x>w*2/3) {inspect=true}
+                else if ev==32 || ev==112 || (bar && x<w/3) {
+                    if ms>=173655 {ms=0}
+                    play=!play
+                } else if click && !bar {
+                    let top=if small {195i32} else {116i32}
+                    let span=if small {645i32} else {364i32}
+                    if y>=top && y<top+span {q=((y-top)*40/span).to_u64();inspect=true}
+                }
+                if intro>0.0 {intro=opening((now-start)/1000000)}
+                else if play && !inspect {
+                    ms+=(now-start)/1000000-(prev-start)/1000000
+                    if ms>=173655 {ms=173655;play=false}
+                }
+            }
+            if !inspect {reveal=0.0}
+            else if still || audit {reveal=1.0}
+            else if movie {reveal=std.f32.min(1.0,(k-222).to_f32()/10.0)}
+            else {reveal=std.f32.min(1.0,reveal+(now-prev).to_f32()/330000000.0)}
+            prev=now
+            limit=draw(lanes,ms,w.to_f32(),h.to_f32(),intro,inspect,q,offset,play,reveal)
+            if Surface.present()==0 {return 6}
+            if audit {if k==79 {return 0}} else if still {
+                let ok=match k {0=>Surface.capture(c"opening.png"),1=>Surface.capture(c"mid.png"),2=>Surface.capture(c"final.png"),3=>Surface.capture(c"answer.png"),_=>Surface.capture(c"running.png")}
+                if ok==0 {return 7}
+                if k==4 {return 0}
+            } else if movie {
+                if Surface.raw()==0 {return 8}
+                if k==299 {return 0}
+            } else if bench {
+                if k==299 {
+                    let ns=std.perf.now_ns()-start
+                    let fps=300000000000u64/ns
+                    try {std.sys.Stdio.write_out("$w x $h 300 frames $ns ns $fps fps\n")?} catch {std.sys.IoError {..}=>{return 1}}
+                    return 0
+                }
+            } else {
+                let spent=(std.perf.now_ns()-now)/1000000
+                if spent<16 {Surface.sleep((16-spent).to_u32())}
+            }
+            k+=1
+        }
+        0
     }
 }
-
-fn side(mut v: ui.View<Msg>, s: State, w: f32) {
-    v.col("side",ui.Box { w: ui.Sizing.fixed(w), gap: 14.0 }) { mut v =>
-        v.col("race",ui.Box { w: .Fill, gap: 21.0, style: card(mut v) }) { mut v =>
-            text(mut v,"raceTitle","Model race",0xedf8f7u32,1.58)
-            text(mut v,"units","FINAL SECONDS   /   SHORTEST FIRST",tint(0),0.87)
-            for rank in 0u64..5u64 {
-                for i in 0u64..5u64 {
-                    let d = s.lanes[i]
-                    let place: u64 = 0
-                    for j in 0u64..5u64 {
-                        if s.lanes[j].total<d.total || (s.lanes[j].total==d.total && j<i) { place+=1 }
-                    }
-                    if place==rank {
-                        v.row("runner$i",ui.Box { w: .Fill, gap: 8.0,align: .Center }) { mut v =>
-                            v.text_box("label","${rank+1}  ${d.name}",ui.Sizing.fixed(92.0),.Hug,sans(mut v,0xedf8f7u32,1.15))
-                            v.canvas("time",ui.Size { w: w-218.0,h: 20.0 }) { mut c,_ =>
-                                let span = w-226.0
-                                let elapsed = if s.elapsed<d.total { s.elapsed } else { d.total }
-                                let x = 4.0+span*elapsed.to_f32()/173655.0
-                                mark(mut c,4.0,10.0,span+4.0,10.0,0x294049u32,4.0)
-                                mark(mut c,4.0,10.0,x,10.0,tint(i),4.0)
-                                halo(mut c,x,10.0,x+0.1,10.0,tint(i),17.0,0.035)
-                                halo(mut c,x,10.0,x+0.1,10.0,tint(i),12.0,0.085)
-                                mark(mut c,x,10.0,x+0.1,10.0,tint(i),8.0)
-                            }
-                            text(mut v,"sum",d.time,tint(i),1.05)
-                        }
-                    }
-                }
+test "every recorded boundary advances distance exactly once" {
+    provide { std.sys.SystemFs } {
+        let lanes:Vec<Lane> =std.json.decode(std.sys.Fs.read_text("replay.json") ?? "") ?? []
+        assert lanes.len()==5
+        let final=["100.0%","88.2%","47.1%","41.2%","100.0%"]
+        let mid=["100.0%","86.2%","44.8%","54.5%","100.0%"]
+        let done=[32u64,35u64,35u64,28u64,12u64]
+        for i in 0u64..5u64 {
+            let l=lanes[i]
+            assert count(l,0)==0
+            assert l.samples[0].pct=="-"
+            for j in 0u64..40u64 {
+                let t=l.points[j].end
+                assert count(l,t-1)==j
+                assert count(l,t)==j+1
             }
-        }
-        let q = s.lanes[0].points[s.selected]
-        v.col("inspect${s.selected}",ui.Box { w: .Fill, gap: 9.0, style: card(mut v) }) { mut v =>
-            text(mut v,"heading","Answer autopsy",0xedf8f7u32,1.58)
-            text(mut v,"id",q.id,tint(0),0.95)
-            text(mut v,"prompt",q.prompt,0xedf8f7u32,1.12)
-            text(mut v,"expected","EXPECTED",0x9cb7bdu32,0.88)
-            text(mut v,"ref",q.expected,tint(0),1.1)
-            for i in 0u64..5u64 {
-                let d = s.lanes[i]
-                let point = d.points[s.selected]
-                let miss = point.status=="MISS"
-                let stripe = v.style(ui.Style { bg: .Some(ui.Color.from_rgb(if miss { 0x2c2e2fu32 } else { 0x0d1f26u32 },1.0)), radius: 6.0, pad: ui.Insets.all(7.0) })
-                v.col("response$i",ui.Box { w: .Fill, gap: 3.0, style: stripe }) { mut v =>
-                    let brief = std.bytes.of_str(point.reply).len()<=12
-                    v.row("meta",ui.Box { w: .Fill,gap: 12.0,align: .Center }) { mut v =>
-                        v.text_box("model",d.name,ui.Sizing.fixed(86.0),.Hug,sans(mut v,0xedf8f7u32,1.15))
-                        if brief { v.text_box("short",point.reply,.Fill,.Hug,style(mut v,if miss { 0xff997du32 } else { tint(i) },1.22)) }
-                        text(mut v,"status",point.status,if point.status=="MISS" { 0xff916fu32 } else { 0x9cb7bdu32 },0.9)
-                    }
-                    if !brief { text(mut v,"reply",point.reply,if miss { 0xff997du32 } else { 0xedf8f7u32 },1.1) }
-                }
-            }
+            assert count(l,64000)==done[i]
+            assert l.samples[count(l,64000)].pct==mid[i]
+            assert l.samples[count(l,173655)].pct==final[i]
         }
     }
+}
+test "question controls wrap" {
+    assert step(0,true)==39
+    assert step(39,false)==0
+    for q in 0u64..40u64 {assert step(step(q,true),false)==q}
+}
+
+fn distance(n:u64) -> f32 { n.to_f32()/40.0 }
+fn amplitude(duration:u64,small:bool) -> f32 {
+    1.0+std.f32.sqrt(duration.to_f32()/18360.0)*(if small {8.0} else {18.0})
+}
+test "distance is linear and latency scales by square root" {
+    assert distance(0)==0.0 && distance(20)==0.5 && distance(40)==1.0
+    assert amplitude(4590,false)==10.0
+    assert amplitude(18360,false)==19.0
+    assert amplitude(18360,true)==9.0
 }

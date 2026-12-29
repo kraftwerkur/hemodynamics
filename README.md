@@ -1,59 +1,70 @@
-![Hemodynamics](docs/night-shift.svg)
+![Hemodynamics opening title](docs/opening.png)
 
 # Hemodynamics
 
 **AI model testing, written in Blood**
 
-Night Shift replays Precision 40 in a native Linux window. Five models,
-200 recorded replies. No API key, model service or network needed.
+Five Arteries replays Precision 40 in a native Linux window. The five models
+answered 40 questions each. All 200 replies are recorded. No model or network
+connection is needed.
 
-![Native software render of Night Shift](docs/demo.png)
+![Replay after 64 seconds](docs/demo.png)
 
-[Replay at 40 seconds](docs/running.png) | [Phone-width layout](docs/narrow.png)
+[40 seconds](docs/running.png) | [Final](docs/final.png) | [Answer](docs/answer.png) | [Phone width](docs/narrow.png)
 
-Press **P** to restart from the end or pause and resume the replay.
-Use **Left / Right** or click **< / >** to inspect a question across all
-models. Scroll for longer replies. **Esc** closes the window.
-Use `./hd --phone` for a narrow desktop window with stacked panels.
-Use `./hd --at-40` for a paused view at exactly 40 seconds. The screenshots
-come from the native headless renderer using software Vulkan.
-Lane numbers include only completed answers. A dash means no eligible
-answer has finished. The race lists final totals throughout.
+## Read the race
 
-## Reading the monitor
+- Each completion fills another 1/40 of a vessel. All five clocks start together.
+  The clocks add each model's request times, including CLI startup but excluding
+  judging and the bridge. Original requests could overlap.
+- Every peak represents one reply. Its amplitude above the baseline grows with
+  the square root of response time relative to 18.36 seconds, the longest reply.
+  A black mark with a white X means a miss.
+- Accuracy uses completed exact checks only (34 per model at the finish).
+  A dash means none yet. Six explanations count toward distance but never
+  toward exact accuracy. The answer panel identifies judged and unscored rows.
+  Tokens and cost were not measured. See the [recording format](docs/recording.md).
 
-- Each of the 40 slots is a question. A peak appears at the cumulative
-  completion time. Its height scales with the square root of the recorded
-  duration divided by 18.36 seconds, the longest response.
-- Up means exact pass, down means miss. Comparison trims the ends and
-  respects case. Extra prose fails a strict format check. Hollow points
-  mark six explanations scored separately by judges. Judge scores use
-  different judges and exclude unscored answers.
-- Accuracy covers 34 exact checks. Median time includes all 40 answers.
-  The race ranks the sum of 40 sequential request times, including CLI
-  startup and excluding judging and the bridge. Original requests could
-  overlap. Rank and totals show the final result throughout replay.
-- Tokens and cost were not measured. [Optional recording format](docs/recording.md)
-  covers future runs. The checked-in fixture preserves full prompts,
-  references and replies. To audit it against the original export, run
-  `uv run --offline --no-project monitor/check.py results.csv`.
+Press P or Space to pause, resume or replay. Click a peak or press Enter to
+inspect a question across all five models. Left and Right step through questions.
+Scroll or use Up and Down for long replies. Escape closes the answer, then the
+window. The bottom controls work with the mouse.
 
 ## Install and run
 
-Use Linux x86-64 with X11 or WSLg, bubblewrap, taskset, Liberation Sans and Mono fonts
-and an existing offline Bloodshot 0.1.1 studio bundle. Set BLOODSHOT
-to its root (containing blood, work, deps and wgpu), LLVM_ROOT to the
-LLVM prefix containing bin/clang, and put the isolated Blood 0.0.21
-bl wrapper on PATH. See [build pins](monitor/version.txt). The native ui
-workspace is mounted read-only from the bundle. It is not vendored.
+Use Linux x86-64 with X11 or WSLg on display :0, bubblewrap, taskset,
+SDL2 and Cairo development files, Liberation Serif, Sans and Mono, and the
+offline Bloodshot 0.1.1 bundle. Set BLOODSHOT to its root (blood, work and deps),
+LLVM_ROOT to the LLVM prefix containing bin/clang and put the isolated Blood
+0.0.21 bl wrapper on PATH. See [build pins](monitor/version.txt).
 
     bl test && bl build -o evalbench
     ./hd --build
     ./hd
 
-The launcher uses isolated software Vulkan for the monitor, with Blood
-0.0.23 for ui and 0.0.21 for scoring. On Debian and Ubuntu, hd may
-already mean hexdump. Use ./hd from this directory to avoid a collision.
+Use ./hd --phone for a 600?1080 desktop window or ./hd --at-40 to start paused
+at 40 seconds. On Debian and Ubuntu, hd may already mean hexdump. Use ./hd
+from this directory to avoid a collision.
+
+Blood 0.0.23 controls replay, layout, animation and interaction. A small C
+binding exposes SDL2 events and Cairo drawing primitives. The original glass,
+room, reflections and drop are pre-rendered PNG layers. Blood clips the liquid
+layers to completed distance and draws live pulses, glints, misses and labels.
+No C++ program runs or builds with the app. The evaluator stays on 0.0.21.
+
+## Window checks
+
+    (cd monitor && ./sandbox blood check && ./sandbox blood test)
+    ./hd --audit && ./hd --phone --audit
+    ./hd --bench && ./hd --phone --bench
+
+The audit renders each question at both scroll limits. The benchmark measures
+300 unpaced window updates from Blood, excluding startup. Normal playback is
+paced. These are application rates, not display refresh rates.
+Run ./hd --captures to write PNGs under monitor/film/studio. The silent demo
+cuts from a 4? replay starting at 42 seconds to question 23 at 110 seconds.
+
+    ./hd --movie | ffmpeg -f rawvideo -pix_fmt bgra -s 1280x720 -framerate 30 -i - -an -c:v libx264 -pix_fmt yuv420p demo.mp4
 
 ## Offline scoring
 

@@ -1,8 +1,9 @@
 Package {
     name: "monitor"
-    caps: [.Fs, .Env]
+    caps: [.Fs, .Env, .Stdio]
     entry: "monitor.main"
-    deps: [
-        Dep { name: "ui", allow_ffi: true }
-    ]
+    ffi: .Some { value: Ffi {
+        symbols: ["hd_*"]
+        linux: Link { c_sources: ["surface.c"], libs: ["SDL2","cairo"] }
+    } }
 }
