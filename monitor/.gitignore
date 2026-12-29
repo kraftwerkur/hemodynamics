@@ -1,0 +1,9 @@
+/film/*
+!/film/studio/
+/film/studio/*
+!/film/studio/src/
+!/film/studio/workspace.blood
+!/film/studio/coast.conf
+!/film/studio/replay.json
+/box
+/gate.txt

@@ -1,0 +1,11 @@
+#!/bin/bash
+set -eu
+base=$(cd "$(dirname "$0")" && pwd)
+if [[ $# -gt 0 && $1 != --phone && $1 != --monitor && $1 != --build ]]; then
+    exec "$base/evalbench" "$@"
+fi
+cd "$base/monitor"
+if [[ ${1:-} == --build ]]; then
+    exec ./sandbox blood build monitor.main -o hd
+fi
+exec ./sandbox ./hd "$@"

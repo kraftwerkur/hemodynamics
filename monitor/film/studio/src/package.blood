@@ -1,0 +1,8 @@
+Package {
+    name: "monitor"
+    caps: [.Fs, .Env]
+    entry: "monitor.main"
+    deps: [
+        Dep { name: "ui", allow_ffi: true }
+    ]
+}

@@ -1,0 +1,151 @@
+namespace monitor
+
+@derive(std.Json)
+struct Point { id: str, prompt: str, expected: str, reply: str, status: str, duration: u64, end: u64 }
+@derive(std.Json)
+struct Lane { name: str, hits: u64, pct: str, speed: str, grade: str, total: u64, time: str, points: Vec<Point> }
+@derive(Copy, Eq) enum Msg { Play, Next, Prev, Tick(u64), Quit }
+struct State { lanes: Vec<Lane>, playing: bool = false, elapsed: u64 = 173655, start: u64 = 0, selected: u64 = 22 }
+
+fn tint(i: u64) -> u32 {
+    match i { 0 => 0x60f4cbu32, 1 => 0xffb873u32, 2 => 0x91b4ffu32, 3 => 0xed9aeau32, _ => 0xe1f87au32 }
+}
+fn style(mut v: ui.View<Msg>, rgb: u32, z: f32) -> ui.StyleId {
+    v.style(ui.Style { color: .Some(ui.Color.from_rgb(rgb,1.0)), font: ui.Font { scale: z, face: ui.FACE_USER } })
+}
+fn card(mut v: ui.View<Msg>) -> ui.StyleId {
+    v.style(ui.Style { bg: .Some(ui.Color.from_rgb(0x10232au32,1.0)), radius: 12.0, pad: ui.Insets.all(14.0) })
+}
+fn text(mut v: ui.View<Msg>, id: str, label: str, rgb: u32, scale: f32) {
+    let st = style(mut v,rgb,scale)
+    v.text(id,label,st)
+}
+fn mark(mut c: ui.canvas.Ctx, x: f32,y: f32,a: f32,b: f32, color: u32, width: f32) {
+    c.line(ui.canvas.Pt.new(x,y),ui.canvas.Pt.new(a,b),ui.canvas.StrokeStyle { width, ink: ui.Color.from_rgb(color,1.0), caps: ui.CAP_ROUND })
+}
+fn wave(mut v: ui.View<Msg>, s: State, i: u64, w: f32, h: f32) {
+    v.canvas("trace",ui.Size { w,h }) { mut c,_ =>
+        let dx = w/40.0
+        let y = h*0.5
+        for k in 0u64..20u64 {
+            let x = k.to_f32()*dx*2.0
+            mark(mut c,x,0.0,x,h,0x19363fu32,1.0)
+        }
+        for k in 1u64..4u64 {
+            let yy = k.to_f32()*y*0.5
+            mark(mut c,0.0,yy,w,yy,0x25414au32,1.0)
+        }
+        let sel = (s.selected.to_f32()+0.5)*dx
+        mark(mut c,sel,1.0,sel,h-1.0,0x52666bu32,2.0)
+        for k in 0u64..40u64 {
+            let p = s.lanes[i].points[k]
+            if p.end <= s.elapsed {
+                let x = k.to_f32()*dx
+                let dir: f32 = if p.status=="MISS" { 1.0 } else { -1.0 }
+                let a = y+dir*(y-3.0)*std.f32.sqrt(p.duration.to_f32()/18360.0)
+                let col = tint(i)
+                mark(mut c,x,y,x+dx*0.31,y,col,2.0)
+                mark(mut c,x+dx*0.31,y,x+dx*0.5,a,col,2.0)
+                mark(mut c,x+dx*0.5,a,x+dx*0.69,y,col,2.0)
+                mark(mut c,x+dx*0.69,y,x+dx,y,col,2.0)
+                if p.status=="JUDGED" || p.status=="UNSCORED" {
+                    mark(mut c,x+dx*0.5,a,x+dx*0.5,a+0.5,col,5.0)
+                    mark(mut c,x+dx*0.5,a,x+dx*0.5,a+0.5,0x10232au32,2.7)
+                }
+            }
+        }
+    }
+}
+fn lanes(mut v: ui.View<Msg>, s: State, w: f32, small: bool) {
+    v.col("lanes",ui.Box { w: ui.Sizing.fixed(w), gap: 10.0 }) { mut v =>
+        text(mut v,"head","MODEL   /   EXACT %    MEDIAN    JUDGE /10",0x9cb7bdu32,0.89)
+        for i in 0u64..5u64 {
+            let d = s.lanes[i]
+            let bg = card(mut v)
+            v.col("lane$i",ui.Box { w: .Fill, gap: 5.0, style: bg }) { mut v =>
+                v.row("stats",ui.Box { w: .Fill, gap: 9.0 }) { mut v =>
+                    let z: f32 = if small { 1.0 } else { 1.22 }
+                    v.text_box("model",d.name,ui.Sizing.fixed(if small { 65.0 } else { 90.0 }),.Hug,style(mut v,0xedf8f7u32,z))
+                    if !small { wave(mut v,s,i,w-408.0,76.0) }
+                    v.text_box("accuracy",d.pct,.Fill,.Hug,style(mut v,tint(i),z*1.12))
+                    text(mut v,"speed",d.speed,0xedf8f7u32,z)
+                    text(mut v,"judge",d.grade,0xedf8f7u32,z)
+                }
+                if small { wave(mut v,s,i,w-30.0,54.0) }
+            }
+        }
+        text(mut v,"key","Up = pass   Down = miss   Ring = judge task",tint(0),0.94)
+        text(mut v,"info","34 exact checks + 6 explanations. Taller peaks took longer.",0x9cb7bdu32,0.94)
+        text(mut v,"cost","Tokens: not measured   Cost: not measured",0x9cb7bdu32,0.94)
+    }
+}
+fn draw(s: State, mut v: ui.View<Msg>) {
+    let width = v.width()
+    let small = width < 1120.0
+    let w = width - 52.0
+    let root = v.style(ui.Style { bg: .Some(ui.Color.from_rgb(0x071218u32,1.0)), pad: ui.Insets.all(20.0) })
+    v.col("root",ui.Box { w: .Fill, h: .Fill, gap: 10.0, style: root }) { mut v =>
+        v.key(ui.KeyIn.Char { ch: 112u32 },ui.Mods {},.Play)
+        v.key(ui.KeyIn.Right,ui.Mods {},.Next)
+        v.key(ui.KeyIn.Left,ui.Mods {},.Prev)
+        v.key(ui.KeyIn.Escape,ui.Mods {},.Quit)
+        v.row("brand",ui.Box { gap: 10.0 }) { mut v =>
+            v.canvas("bars",ui.Size { w: 42.0,h: 38.0 }) { mut c,_ =>
+                for k in 0u64..5u64 {
+                    let x = 4.0+k.to_f32()*8.0
+                    let h = if k%2==1 { 15.0 } else { 7.0 }
+                    mark(mut c,x,19.0-h,x,19.0+h,tint(0),4.0)
+                }
+            }
+            text(mut v,"title","Hemodynamics",0xedf8f7u32,1.95)
+        }
+        text(mut v,"subtitle","AI model testing, written in Blood",0x9cb7bdu32,1.0)
+        v.row("tools",ui.Box { gap: 7.0 }) { mut v =>
+            v.button("play",if s.playing { "Pause [P]" } else { "Replay [P]" },.Play)
+            v.button("prev","<",.Prev)
+            text(mut v,"case",s.lanes[0].points[s.selected].id,tint(0),1.0)
+            v.button("next",">",.Next)
+        }
+        text(mut v,"status","PRECISION 40   /   REPLAY   /   ${s.elapsed/1000}s",tint(0),1.0)
+        v.scroll("body",ui.Box { w: .Fill, h: .Fill }) { mut v =>
+            if small { lanes(mut v,s,w,true) }
+            else {
+                v.row("panels",ui.Box { gap: 18.0 }) { mut v =>
+                    lanes(mut v,s,w*0.66,false)
+                }
+            }
+        }
+    }
+}
+fn on(mut s: State, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg> {
+    match msg {
+        .Next => s.selected = (s.selected+1)%40
+        .Prev => s.selected = (s.selected+39)%40
+        .Quit => cmds.quit()
+        .Play => {
+            s.playing = !s.playing
+            if s.playing {
+                if s.elapsed>=173655 { s.elapsed=0 }
+                s.start = std.perf.now_ns()-s.elapsed*1000000
+                cmds.send(.Tick(s.start))
+            }
+        }
+        .Tick(t) => {
+            if s.playing && t==s.start {
+                s.elapsed = (std.perf.now_ns()-t)/1000000
+                if s.elapsed>=173655 { s.elapsed=173655; s.playing=false }
+                else { cmds.after(std.time.millis(80),.Tick(t)) }
+            }
+        }
+    }
+    move cmds
+}
+pub fn main() -> u8 {
+    provide { std.sys.SystemFs, std.sys.SystemEnv, ui.WindowHost } {
+        let data = std.sys.Fs.read_text("replay.json") ?? ""
+        let lanes: Vec<Lane> = std.json.decode(data) ?? []
+        if lanes.len()!=5 { return 3 }
+        let phone = std.os.args().contains("--phone")
+        ui.run("Hemodynamics",if phone { 430.0 } else { 1440.0 },if phone { 840.0 } else { 900.0 },State { lanes: move lanes },draw,on)
+    }
+}
