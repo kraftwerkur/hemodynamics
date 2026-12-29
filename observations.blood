@@ -1,0 +1,39 @@
+namespace evalbench
+
+// Supplemental records, one per request. Unknown fields are JSON null.
+@derive(std.Json)
+pub struct Observation {
+    id: str
+    messages_sha256: str
+    model: Option<str>
+    version: Option<str>
+    settings_json: Option<str>
+    tokens: Option<u64>
+    input_tokens: Option<u64>
+    output_tokens: Option<u64>
+    thinking_tokens: Option<u64>
+    first_word_ms: Option<f64>
+    latency_ms: f64
+    status: u64
+    error: Option<str>
+    retries: Option<u64>
+    bridge_retries: u64
+    cost_estimate_usd: Option<f64>
+    price_source: Option<str>
+}
+
+pub fn observations(raw: str) -> str fails { std.json.Bad } {
+    let rows: Vec<Observation> = []
+    for line in std.text.split(raw,"\n") {
+        if !line.is_empty() {
+            let row: Observation = std.json.decode(line)?
+            rows.push(move row)
+        }
+    }
+    if rows.is_empty() { return "error: empty observations\n" }
+    std.json.encode(rows)
+}
+
+test "empty recordings fail" {
+    assert observations("")?.starts_with("error:")
+}
