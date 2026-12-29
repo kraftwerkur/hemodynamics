@@ -44,6 +44,23 @@ window. The bottom controls work with the mouse.
 
 ## Reading the finish
 
+[Desktop finish](final.png) | [Phone finish](final-phone.png)
+
+Equal pass counts on identical scored question and ask IDs mean **Tied on
+accuracy**. With three or more joint leaders the screen gives their count.
+Equal rates on different sets are labelled separately. Only unequal scores
+can produce **too close to call** or **clear lead**.
+
+For two tied leaders, the speed comparison uses all completed replies,
+including explanations, and requires identical sets of asks with no errors.
+The lower median must also win every ask on at least 80% of distinct
+questions, with at least five questions compared. Divide the slower displayed
+median by the faster one and round to one decimal. Skip a ratio that rounds
+to 1.0 or has a zero denominator. This describes the recorded run only.
+
+Haiku and Astra both passed 34 of 34. Haiku was faster on 38 of 40 questions.
+Their medians were 1.68 and 3.87 seconds, respectively, giving 2.3x.
+
 The large percentage is still strict passes divided by completed scored asks.
 The smaller range weights questions equally, so its centre can differ from the
 headline if repeat counts differ. A single ask gives information about question

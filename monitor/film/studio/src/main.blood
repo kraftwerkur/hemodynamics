@@ -54,6 +54,47 @@ fn ahead(a:Lane,b:Lane) -> bool {
     let y=scored(b)
     x>0 && (y==0 || a.hits*y>b.hits*x)
 }
+fn strict(p:Point) -> bool {p.status=="PASS" || p.status=="MISS"}
+fn same_score(a:Lane,b:Lane) -> bool {
+    if a.hits!=b.hits || scored(a)!=scored(b) || scored(a)==0 {return false}
+    for p in a.points {
+        if strict(p) {
+            let found=false
+            for q in b.points {if strict(q) && p.id==q.id {found=true;break}}
+            if !found {return false}
+        }
+    }
+    true
+}
+fn hundredths(speed:str) -> u64 {
+    let digits=std.text.replace(std.text.strip_suffix(speed,"s") ?? "",".","")
+    std.text.parse_u64(digits) ?? 0u64
+}
+fn speed_note(a:Lane,b:Lane,name:str) -> str {
+    let fast=hundredths(a.speed)
+    let slow=hundredths(b.speed)
+    if fast==0 || fast>=slow || a.points.len()!=b.points.len() {return ""}
+    let ratio=(slow*10+fast/2)/fast
+    if ratio<=10 {return ""}
+    let cases:Vec<str> =[]
+    let losses:Vec<str> =[]
+    for p in a.points {
+        let key=if p.ask==1 {p.id.clone()} else {std.text.strip_suffix(p.id," #${p.ask}") ?? p.id.clone()}
+        if !cases.contains(key) {cases.push(key.clone())}
+        let matched=false
+        for q in b.points {
+            if p.id==q.id {
+                if p.status=="ERROR" || q.status=="ERROR" {return ""}
+                matched=true
+                if p.duration>=q.duration && !losses.contains(key) {losses.push(key.clone())}
+                break
+            }
+        }
+        if !matched {return ""}
+    }
+    if cases.len()<5 || losses.len()*5>cases.len() {return ""}
+    " / $name ${ratio/10}.${ratio%10}x faster"
+}
 fn index_run(lanes:Vec<Lane>,small:bool,demo:bool,synthetic:bool) -> Run {
     let ids:Vec<str> =[]
     let order:Vec<u64> =[]
@@ -82,6 +123,23 @@ fn index_run(lanes:Vec<Lane>,small:bool,demo:bool,synthetic:bool) -> Run {
         let next=compact(b.name,order[1]+1,9)
         verdict="$first vs $next / $result"
         if b.groups.len()==0 {verdict="Insufficient scored replies"}
+        else if !ahead(a,b) {
+            let ties=1u64
+            let matched=true
+            for i in 1u64..order.len() {
+                let other=lanes[order[i]]
+                if ahead(a,other) {break}
+                if !same_score(a,other) {matched=false}
+                ties+=1
+            }
+            if !matched {verdict="Equal rates / different questions"}
+            else if ties>2 {verdict="$ties tied on accuracy"}
+            else {
+                let ab=speed_note(a,b,first)
+                let ba=speed_note(b,a,next)
+                verdict="Tied on accuracy$ab$ba"
+            }
+        }
     }
     let winner=lanes.len()
     let complete=lanes.len()>1
@@ -628,7 +686,8 @@ test "paired lead and missing groups" {
     provide {std.sys.SystemFs} {
         let lanes:Vec<Lane> =std.json.decode(std.sys.Fs.read_text("replay.json") ?? "") ?? []
         let run=index_run(lanes,false,true,false)
-        assert run.verdict.contains("too close to call")
+        assert run.verdict=="Tied on accuracy / Haiku 2.3x faster"
+        assert index_run(lanes,true,true,false).verdict==run.verdict
         assert run.best==5 && !run.priced
         assert !clear(lanes[0].groups,lanes[3].groups,5)
         assert clear(lanes[0].groups,lanes[3].groups,2)
@@ -648,5 +707,21 @@ test "paired lead and missing groups" {
                 }
             }
         }
+    }
+}
+
+test "finish separates ties, close scores and clear leads" {
+    provide {std.sys.SystemFs} {
+        let lanes:Vec<Lane> =std.json.decode(std.sys.Fs.read_text("replay.json") ?? "") ?? []
+        let near:Vec<Lane> =[lanes[0].clone(),lanes[1].clone()]
+        let far:Vec<Lane> =[lanes[0].clone(),lanes[3].clone()]
+        let three:Vec<Lane> =[lanes[4].clone(),lanes[0].clone(),lanes[0].clone()]
+        let pair:Vec<Lane> =[lanes[4].clone(),lanes[0].clone()]
+        assert index_run(near,false,false,true).verdict.contains("too close to call")
+        assert index_run(far,false,false,true).verdict.contains("clear lead")
+        assert index_run(three,true,false,true).verdict=="3 tied on accuracy"
+        assert index_run(pair,true,false,true).verdict=="Tied on accuracy / Haiku 2.3x faster"
+        assert speed_note(lanes[0],lanes[0],"TEST DATA")==""
+        assert speed_note(lanes[1],lanes[0],"TEST DATA")==""
     }
 }
