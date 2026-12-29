@@ -60,7 +60,9 @@ pub fn dispatch(args: Vec<str>) -> str needs { std.sys.Fs } fails { std.json.Bad
     }
     if args.len() == 3 && args[0] == "replies" {
         let cases: Vec<Case> = std.json.decode(read(args[1]))?
-        return std.json.encode(replies(cases, read(args[2]))?)
+        let rows = replies(cases, read(args[2]))?
+        if !aligned(cases, rows) { return "error: reply count or IDs invalid\n" }
+        return std.json.encode(rows)
     }
     if args.len() == 4 && args[0] == "run" {
         let q: Vec<Case> = std.json.decode(read(args[1]))?
@@ -92,7 +94,7 @@ pub fn main() -> u8 {
     provide { std.sys.Host } {
         let args = std.os.args()
         let out = dispatch(args) ?? "error: missing file or invalid JSON\n"
-        let _ = try std.sys.Stdio.write_out(out)
+        try { std.sys.Stdio.write_out(out)? } catch { std.sys.IoError { .. } => { return 1 } }
         if out.starts_with("error:") || out.starts_with("usage:") { return 1 }
         0
     }

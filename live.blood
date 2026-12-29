@@ -30,7 +30,7 @@ pub fn replies(q: Vec<Case>, raw: str) -> Vec<Answer> fails { std.json.Bad } {
     let root = std.json.Cursor.new(bytes)
     let answers: Vec<Answer> = []
     for i in 0..q.len() {
-        let row = root.index(i)?
+        let .Some(row) = root.next_elem()? else { return [] }
         let body = row.field("body")?
         let output = body.field("choices")?.index(0)?.field("message")?.field("content")?.as_str()?
         let tokens: Option<u64> = .None
@@ -41,5 +41,16 @@ pub fn replies(q: Vec<Case>, raw: str) -> Vec<Answer> fails { std.json.Bad } {
         let ms = row.field("seconds")?.as_f64()? * 1000.0
         answers.push(Answer { id: q[i].id.clone(), output: move output, latency_ms: .Some(ms), tokens: tokens, cost: .None })
     }
+    if root.next_elem()? is .Some(_) || !root.at_end() { return [] }
     answers
+}
+
+test "missing usage and pricing stay unknown" {
+    let cases: Vec<Case> = [Case { id: "1", question: "q", expected: "a", metric: "exact" }]
+    let rows = replies(cases, r#"[{"seconds":0.5,"body":{"choices":[{"message":{"content":"a"}}]}}]"#)?
+    assert rows.len() == 1
+    assert rows[0].tokens == .None
+    assert rows[0].cost == .None
+    assert rows[0].latency_ms == .Some(500.0)
+    assert replies(cases, "[]")?.is_empty()
 }

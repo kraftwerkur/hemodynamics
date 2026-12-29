@@ -1,6 +1,6 @@
 namespace evalbench
 
-@derive(std.Json)
+@derive(Copy, std.Json)
 pub struct Scores {
     quality: Option<f64>
     latency: Option<f64>
