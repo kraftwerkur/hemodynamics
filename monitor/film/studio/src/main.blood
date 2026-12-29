@@ -3,7 +3,9 @@ namespace monitor
 @derive(std.Json)
 struct Point { id: str, prompt: str, expected: str, reply: str, status: str, duration: u64, end: u64 }
 @derive(std.Json)
-struct Lane { name: str, hits: u64, pct: str, speed: str, grade: str, total: u64, time: str, points: Vec<Point> }
+struct Reading { passes: str, pct: str, speed: str, grade: str }
+@derive(std.Json)
+struct Lane { samples: Vec<Reading>, name: str, hits: u64, pct: str, speed: str, grade: str, total: u64, time: str, points: Vec<Point> }
 @derive(Copy, Eq) enum Msg { Play, Next, Prev, Tick(u64), Quit }
 struct State { lanes: Vec<Lane>, playing: bool = false, elapsed: u64 = 173655, start: u64 = 0, selected: u64 = 22 }
 
@@ -11,32 +13,49 @@ fn tint(i: u64) -> u32 {
     match i { 0 => 0x60f4cbu32, 1 => 0xffb873u32, 2 => 0x91b4ffu32, 3 => 0xed9aeau32, _ => 0xe1f87au32 }
 }
 fn style(mut v: ui.View<Msg>, rgb: u32, z: f32) -> ui.StyleId {
-    v.style(ui.Style { color: .Some(ui.Color.from_rgb(rgb,1.0)), font: ui.Font { scale: z, face: if z>=1.2 { ui.FACE_BOLD } else { ui.FACE_REGULAR } } })
+    v.style(ui.Style { color: .Some(ui.Color.from_rgb(rgb,1.0)), font: ui.Font { scale: z, explicit_face: true, face: if z>=1.2 { ui.FACE_BOLD } else { ui.FACE_MONO } } })
 }
 fn card(mut v: ui.View<Msg>) -> ui.StyleId {
     v.style(ui.Style { bg: .Some(ui.Color.from_rgb(0x0d1f26u32,1.0)), radius: 12.0, pad: ui.Insets.all(14.0) })
 }
+fn sans(mut v: ui.View<Msg>, rgb: u32, z: f32) -> ui.StyleId {
+    v.style(ui.Style { color: .Some(ui.Color.from_rgb(rgb,1.0)), font: ui.Font { scale: z, explicit_face: true, face: if z>=1.15 { ui.FACE_BOLD } else { ui.FACE_REGULAR } } })
+}
 fn text(mut v: ui.View<Msg>, id: str, label: str, rgb: u32, scale: f32) {
-    let st = style(mut v,rgb,scale)
+    let st = if id=="prompt" || id=="info" || id=="subtitle" || id=="reply" || id=="model" || id=="name" { sans(mut v,rgb,scale) } else { style(mut v,rgb,scale) }
     v.text(id,label,st)
 }
 fn mark(mut c: ui.canvas.Ctx, x: f32,y: f32,a: f32,b: f32, color: u32, width: f32) {
     c.line(ui.canvas.Pt.new(x,y),ui.canvas.Pt.new(a,b),ui.canvas.StrokeStyle { width, ink: ui.Color.from_rgb(color,1.0), caps: ui.CAP_ROUND })
 }
+fn halo(mut c: ui.canvas.Ctx, x: f32,y: f32,a: f32,b: f32, color: u32, width: f32, alpha: f32) {
+    c.line(ui.canvas.Pt.new(x,y),ui.canvas.Pt.new(a,b),ui.canvas.StrokeStyle { width, ink: ui.Color.from_rgb(color,alpha), caps: ui.CAP_ROUND })
+}
 fn wave(mut v: ui.View<Msg>, s: State, i: u64, w: f32, h: f32) {
-    v.canvas("trace",ui.Size { w,h }) { mut c,_ =>
+    // Keep each pass below the native 256-stroke canvas limit.
+    v.stack("signal",ui.Box { w: ui.Sizing.fixed(w),h: ui.Sizing.fixed(h) }) { mut v =>
+        layer(mut v,s,i,w,h,0,8.5,0.018)
+        layer(mut v,s,i,w,h,1,5.0,0.045)
+        layer(mut v,s,i,w,h,2,1.9,1.0)
+    }
+}
+fn layer(mut v: ui.View<Msg>, s: State, i: u64, w: f32, h: f32, pass: u64, thick: f32, alpha: f32) {
+    v.canvas("trace$pass",ui.Size { w,h }) { mut c,_ =>
         let dx = w/40.0
         let y = h*0.5
-        for k in 0u64..20u64 {
-            let x = k.to_f32()*dx*2.0
-            mark(mut c,x,0.0,x,h,0x19363fu32,1.0)
+        if pass==0 {
+            for k in 0u64..20u64 {
+                let x = k.to_f32()*dx*2.0
+                mark(mut c,x,0.0,x,h,0x19363fu32,1.0)
+            }
+            for k in 1u64..4u64 {
+                let yy = k.to_f32()*y*0.5
+                mark(mut c,0.0,yy,w,yy,0x25414au32,1.0)
+            }
+            let sel = (s.selected.to_f32()+0.5)*dx
+            halo(mut c,sel,4.0,sel,h-4.0,0xecffffu32,8.0,0.035)
+            mark(mut c,sel,4.0,sel+0.05,4.0,0xedf8f7u32,4.6)
         }
-        for k in 1u64..4u64 {
-            let yy = k.to_f32()*y*0.5
-            mark(mut c,0.0,yy,w,yy,0x25414au32,1.0)
-        }
-        let sel = (s.selected.to_f32()+0.5)*dx
-        mark(mut c,sel,1.0,sel,h-1.0,0x52666bu32,2.0)
         for k in 0u64..40u64 {
             let p = s.lanes[i].points[k]
             if p.end <= s.elapsed {
@@ -44,11 +63,11 @@ fn wave(mut v: ui.View<Msg>, s: State, i: u64, w: f32, h: f32) {
                 let dir: f32 = if p.status=="MISS" { 1.0 } else { -1.0 }
                 let a = y+dir*(y-3.0)*std.f32.sqrt(p.duration.to_f32()/18360.0)
                 let col = tint(i)
-                mark(mut c,x,y,x+dx*0.31,y,col,2.0)
-                mark(mut c,x+dx*0.31,y,x+dx*0.5,a,col,2.0)
-                mark(mut c,x+dx*0.5,a,x+dx*0.69,y,col,2.0)
-                mark(mut c,x+dx*0.69,y,x+dx,y,col,2.0)
-                if p.status=="JUDGED" || p.status=="UNSCORED" {
+                halo(mut c,x,y,x+dx*0.31,y,col,thick,alpha)
+                halo(mut c,x+dx*0.31,y,x+dx*0.5,a,col,thick,alpha)
+                halo(mut c,x+dx*0.5,a,x+dx*0.69,y,col,thick,alpha)
+                halo(mut c,x+dx*0.69,y,x+dx,y,col,thick,alpha)
+                if pass==2 && (p.status=="JUDGED" || p.status=="UNSCORED") {
                     mark(mut c,x+dx*0.5,a,x+dx*0.5,a+0.5,col,5.0)
                     mark(mut c,x+dx*0.5,a,x+dx*0.5,a+0.5,0x0d1f26u32,2.7)
                 }
@@ -71,18 +90,23 @@ fn lanes(mut v: ui.View<Msg>, s: State, w: f32, small: bool) {
             let muted = style(mut v,0x9cb7bdu32,0.93)
             v.row("head",ui.Box { w: .Fill,gap: 10.0 }) { mut v =>
                 v.text_box("name","   MODEL",ui.Sizing.fixed(130.0),.Hug,muted)
-                v.text_box("trace","RESPONSE TIME   /   QUESTION",ui.Sizing.fixed(w-465.0),.Hug,muted)
-                v.text_box("pct","EXACT   /   34",.Fill,.Hug,muted)
+                v.text_box("trace","RESPONSE TIME   /   QUESTION",ui.Sizing.fixed(w-477.0),.Hug,muted)
+                v.text_box("pct",if s.elapsed==173655 { "EXACT   /   34" } else { "EXACT   %" },.Fill,.Hug,muted)
                 v.text_box("speed","MEDIAN",ui.Sizing.fixed(80.0),.Hug,muted)
                 v.text_box("judge","JUDGE / 10",ui.Sizing.fixed(90.0),.Hug,muted)
             }
         }
         for i in 0u64..5u64 {
             let d = s.lanes[i]
+            let finished: u64 = 0
+            for point in d.points {
+                if point.end<=s.elapsed { finished+=1 }
+            }
+            let reading = d.samples[finished]
             let bg = card(mut v)
             v.col("lane$i",ui.Box { w: .Fill, gap: 5.0, style: bg }) { mut v =>
                 v.row("stats",ui.Box { w: .Fill, gap: 10.0, align: .Center }) { mut v =>
-                    let z: f32 = if small { 1.12 } else { 1.42 }
+                    let z: f32 = if small { 1.18 } else { 1.5 }
                     if !small {
                         v.canvas("accent",ui.Size { w: 5.0,h: 70.0 }) { mut c,_ =>
                             mark(mut c,2.5,3.0,2.5,67.0,tint(i),3.0)
@@ -90,12 +114,12 @@ fn lanes(mut v: ui.View<Msg>, s: State, w: f32, small: bool) {
                     }
                     v.col("model",ui.Box { w: ui.Sizing.fixed(if small { 68.0 } else { 100.0 }),gap: 6.0 }) { mut v =>
                         text(mut v,"name",d.name,0xedf8f7u32,z)
-                        if !small { text(mut v,"hits","${d.hits} PASS",tint(i),0.9) }
+                        if !small { text(mut v,"hits",reading.passes,tint(i),0.9) }
                     }
-                    if !small { wave(mut v,s,i,w-465.0,76.0) }
-                    v.text_box("accuracy",d.pct,.Fill,.Hug,style(mut v,tint(i),if small { 1.3 } else { 2.0 }))
-                    v.text_box("speed",d.speed,ui.Sizing.fixed(if small { 60.0 } else { 80.0 }),.Hug,style(mut v,0xedf8f7u32,z))
-                    v.text_box("judge",d.grade,ui.Sizing.fixed(if small { 52.0 } else { 70.0 }),.Hug,style(mut v,0xedf8f7u32,z))
+                    if !small { wave(mut v,s,i,w-477.0,86.0) }
+                    v.text_box("accuracy",reading.pct,.Fill,.Hug,style(mut v,tint(i),if small { 1.3 } else { 2.0 }))
+                    v.text_box("speed",reading.speed,ui.Sizing.fixed(if small { 60.0 } else { 80.0 }),.Hug,style(mut v,0xedf8f7u32,z))
+                    v.text_box("judge",reading.grade,ui.Sizing.fixed(if small { 52.0 } else { 70.0 }),.Hug,style(mut v,0xedf8f7u32,z))
                 }
                 if small { wave(mut v,s,i,w-30.0,54.0) }
             }
@@ -129,11 +153,12 @@ fn draw(s: State, mut v: ui.View<Msg>) {
             }
             if !small { text(mut v,"status",if s.elapsed==173655 { "PRECISION 40   /   REPLAY   /   END" } else { "PRECISION 40   /   REPLAY   /   ${s.elapsed/1000}s" },tint(0),1.1) }
         }
-        v.row("tools",ui.Box { gap: 7.0 }) { mut v =>
-            v.button("prev","<",.Prev)
+        let button = v.style(ui.Style { bg: .Some(ui.Color.from_rgb(0x17323au32,1.0)), color: .Some(ui.Color.from_rgb(0xe9f7f7u32,1.0)), radius: 6.0, pad: ui.Insets.all(6.0), font: ui.Font { face: ui.FACE_BOLD, scale: 1.05 } })
+        v.row("tools",ui.Box { gap: 9.0,align: .Center }) { mut v =>
+            v.button_styled("prev","<",button,.Prev)
             text(mut v,"case",s.lanes[0].points[s.selected].id,tint(0),1.0)
-            v.button("next",">",.Next)
-            v.button("play",if s.playing { "Pause [P]" } else { "Replay [P]" },.Play)
+            v.button_styled("next",">",button,.Next)
+            v.button_styled("play",if s.playing { "Pause [P]" } else { "Replay [P]" },button,.Play)
         }
         if small { text(mut v,"status",if s.elapsed==173655 { "PRECISION 40   /   REPLAY   /   END" } else { "PRECISION 40   /   REPLAY   /   ${s.elapsed/1000}s" },tint(0),1.0) }
         v.scroll("body",ui.Box { w: .Fill, h: .Fill }) { mut v =>
@@ -175,16 +200,22 @@ pub fn main() -> u8 {
         let data = std.sys.Fs.read_text("replay.json") ?? ""
         let lanes: Vec<Lane> = std.json.decode(data) ?? []
         if lanes.len()!=5 { return 3 }
+        for lane in lanes {
+            if lane.points.len()!=40 || lane.samples.len()!=41 { return 3 }
+            let final = lane.samples[40]
+            if final.pct!=lane.pct || final.speed!=lane.speed || final.grade!=lane.grade || final.passes!="${lane.hits} PASS" { return 3 }
+        }
         let phone = std.os.args().contains("--phone")
-        ui.run("Hemodynamics",if phone { 430.0 } else { 1440.0 },if phone { 840.0 } else { 900.0 },State { lanes: move lanes },draw,on)
+        let at = if std.os.args().contains("--at-40") { 40000u64 } else { 173655u64 }
+        ui.run("Hemodynamics",if phone { 430.0 } else { 1440.0 },if phone { 840.0 } else { 850.0 },State { lanes: move lanes, elapsed: at },draw,on)
     }
 }
 
 fn side(mut v: ui.View<Msg>, s: State, w: f32) {
     v.col("side",ui.Box { w: ui.Sizing.fixed(w), gap: 14.0 }) { mut v =>
-        v.col("race",ui.Box { w: .Fill, gap: 12.0, style: card(mut v) }) { mut v =>
-            text(mut v,"raceTitle","Model race",0xedf8f7u32,1.45)
-            text(mut v,"units","TOTAL SECONDS   /   SHORTEST FIRST",tint(0),0.87)
+        v.col("race",ui.Box { w: .Fill, gap: 21.0, style: card(mut v) }) { mut v =>
+            text(mut v,"raceTitle","Model race",0xedf8f7u32,1.58)
+            text(mut v,"units","FINAL SECONDS   /   SHORTEST FIRST",tint(0),0.87)
             for rank in 0u64..5u64 {
                 for i in 0u64..5u64 {
                     let d = s.lanes[i]
@@ -194,13 +225,15 @@ fn side(mut v: ui.View<Msg>, s: State, w: f32) {
                     }
                     if place==rank {
                         v.row("runner$i",ui.Box { w: .Fill, gap: 8.0,align: .Center }) { mut v =>
-                            v.text_box("label","${rank+1}  ${d.name}",ui.Sizing.fixed(92.0),.Hug,style(mut v,0xedf8f7u32,1.0))
-                            v.canvas("time",ui.Size { w: w-207.0,h: 20.0 }) { mut c,_ =>
-                                let span = w-215.0
+                            v.text_box("label","${rank+1}  ${d.name}",ui.Sizing.fixed(92.0),.Hug,sans(mut v,0xedf8f7u32,1.15))
+                            v.canvas("time",ui.Size { w: w-218.0,h: 20.0 }) { mut c,_ =>
+                                let span = w-226.0
                                 let elapsed = if s.elapsed<d.total { s.elapsed } else { d.total }
                                 let x = 4.0+span*elapsed.to_f32()/173655.0
                                 mark(mut c,4.0,10.0,span+4.0,10.0,0x294049u32,4.0)
                                 mark(mut c,4.0,10.0,x,10.0,tint(i),4.0)
+                                halo(mut c,x,10.0,x+0.1,10.0,tint(i),17.0,0.035)
+                                halo(mut c,x,10.0,x+0.1,10.0,tint(i),12.0,0.085)
                                 mark(mut c,x,10.0,x+0.1,10.0,tint(i),8.0)
                             }
                             text(mut v,"sum",d.time,tint(i),1.05)
@@ -211,20 +244,24 @@ fn side(mut v: ui.View<Msg>, s: State, w: f32) {
         }
         let q = s.lanes[0].points[s.selected]
         v.col("inspect${s.selected}",ui.Box { w: .Fill, gap: 9.0, style: card(mut v) }) { mut v =>
-            text(mut v,"heading","Answer autopsy",0xedf8f7u32,1.45)
+            text(mut v,"heading","Answer autopsy",0xedf8f7u32,1.58)
             text(mut v,"id",q.id,tint(0),0.95)
-            text(mut v,"prompt",q.prompt,0xedf8f7u32,1.0)
+            text(mut v,"prompt",q.prompt,0xedf8f7u32,1.12)
             text(mut v,"expected","EXPECTED",0x9cb7bdu32,0.88)
             text(mut v,"ref",q.expected,tint(0),1.1)
             for i in 0u64..5u64 {
                 let d = s.lanes[i]
                 let point = d.points[s.selected]
-                v.col("response$i",ui.Box { w: .Fill, gap: 4.0 }) { mut v =>
-                    v.row("meta",ui.Box { w: .Fill,gap: 12.0 }) { mut v =>
-                        text(mut v,"model",d.name,tint(i),1.0)
+                let miss = point.status=="MISS"
+                let stripe = v.style(ui.Style { bg: .Some(ui.Color.from_rgb(if miss { 0x2c2e2fu32 } else { 0x0d1f26u32 },1.0)), radius: 6.0, pad: ui.Insets.all(7.0) })
+                v.col("response$i",ui.Box { w: .Fill, gap: 3.0, style: stripe }) { mut v =>
+                    let brief = std.bytes.of_str(point.reply).len()<=12
+                    v.row("meta",ui.Box { w: .Fill,gap: 12.0,align: .Center }) { mut v =>
+                        v.text_box("model",d.name,ui.Sizing.fixed(86.0),.Hug,sans(mut v,0xedf8f7u32,1.15))
+                        if brief { v.text_box("short",point.reply,.Fill,.Hug,style(mut v,if miss { 0xff997du32 } else { tint(i) },1.22)) }
                         text(mut v,"status",point.status,if point.status=="MISS" { 0xff916fu32 } else { 0x9cb7bdu32 },0.9)
                     }
-                    text(mut v,"reply",point.reply,0xedf8f7u32,1.0)
+                    if !brief { text(mut v,"reply",point.reply,if miss { 0xff997du32 } else { 0xedf8f7u32 },1.1) }
                 }
             }
         }

@@ -7,14 +7,18 @@
 Night Shift replays Precision 40 in a native Linux window. Five models,
 200 recorded replies. No API key, model service or network needed.
 
-![Native desktop capture of Night Shift](docs/demo.png)
+![Native software render of Night Shift](docs/demo.png)
 
-[Replay at 40 seconds](docs/running.png) ? [Phone-width layout](docs/narrow.png)
+[Replay at 40 seconds](docs/running.png) | [Phone-width layout](docs/narrow.png)
 
 Press **P** to restart from the end or pause and resume the replay.
 Use **Left / Right** or click **< / >** to inspect a question across all
 models. Scroll for longer replies. **Esc** closes the window.
 Use `./hd --phone` for a narrow desktop window with stacked panels.
+Use `./hd --at-40` for a paused view at exactly 40 seconds. The screenshots
+come from the native headless renderer using software Vulkan.
+Lane numbers include only completed answers. A dash means no eligible
+answer has finished. The race lists final totals throughout.
 
 ## Reading the monitor
 
@@ -36,7 +40,7 @@ Use `./hd --phone` for a narrow desktop window with stacked panels.
 
 ## Install and run
 
-Use Linux x86-64 with X11 or WSLg, bubblewrap, taskset, system fonts
+Use Linux x86-64 with X11 or WSLg, bubblewrap, taskset, Liberation Sans and Mono fonts
 and an existing offline Bloodshot 0.1.1 studio bundle. Set BLOODSHOT
 to its root (containing blood, work, deps and wgpu), LLVM_ROOT to the
 LLVM prefix containing bin/clang, and put the isolated Blood 0.0.21
@@ -90,6 +94,17 @@ Severity rises at 1.5 and 2 times the threshold. Unknown or nonpositive
 baselines do not yield a percentage.
 
 ## Reproduce the checks
+
+From the project root, run the Blood tests, build the evaluator, then run the canned bridge test as a script.
+
+    bl test
+    bl build -o evalbench
+    uv run --offline --no-project bridge/test_recording.py
+
+Check every replay boundary against the original CSV with
+
+    uv run --offline --no-project monitor/check.py results.csv
+
 
 ![Scoring times in milliseconds](docs/speed.svg)
 
