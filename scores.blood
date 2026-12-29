@@ -1,0 +1,66 @@
+namespace evalbench
+
+@derive(std.Json)
+pub struct Scores {
+    quality: Option<f64>
+    latency: Option<f64>
+    tokens: Option<f64>
+    cost: Option<f64>
+}
+
+pub fn quality(metric: str, expected: str, output: str) -> Option<f64> {
+    if expected.is_empty() { return .None }
+    let want = std.text.lower(expected)
+    let got = std.text.lower(output)
+    if metric == "keyword" {
+        let words = want.split("|")
+        let hits: u64 = 0
+        for word in words {
+            if got.contains(word) { hits += 1 }
+        }
+        return .Some(hits.to_f64() / words.len().to_f64())
+    }
+    if metric == "exact" || metric == "accuracy" {
+        if want.trim() == got.trim() { return .Some(1.0) }
+        return .Some(0.0)
+    }
+    .None
+}
+
+pub fn latency(ms: Option<f64>) -> Option<f64> {
+    if ms is .Some(x) && x > 0.0 { return .Some(std.num.min(1.0, 1000.0 / x)) }
+    .None
+}
+
+pub fn usage(tokens: Option<u64>) -> Option<f64> {
+    if tokens is .Some(n) && n > 0 { return .Some(std.num.max(0.0, 1.0 - n.to_f64() / 4000.0)) }
+    .None
+}
+
+pub fn price(cost: Option<f64>) -> Option<f64> {
+    if cost is .Some(x) && x >= 0.0 { return .Some(std.num.max(0.0, 1.0 - x / 0.1)) }
+    .None
+}
+
+pub fn score(q: Case, a: Answer) -> Scores {
+    Scores {
+        quality: quality(q.metric, q.expected, a.output),
+        latency: latency(a.latency_ms),
+        tokens: usage(a.tokens),
+        cost: price(a.cost)
+    }
+}
+
+test "quality and abstention" {
+    assert quality("accuracy", "CAT", " cat ") == .Some(1.0)
+    assert quality("exact", "CAT", "cats") == .Some(0.0)
+    assert quality("keyword", "cat|dog", "CATS") == .Some(0.5)
+    assert quality("judge", "a", "a") == .None
+}
+
+test "resources" {
+    assert price(.None) == .None
+    assert price(.Some(0.0)) == .Some(1.0)
+    assert usage(.Some(4001)) == .Some(0.0)
+    assert latency(.Some(2000.0)) == .Some(0.5)
+}
