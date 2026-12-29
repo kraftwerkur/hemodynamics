@@ -1,0 +1,5 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="660" height="110" viewBox="0 0 660 110" role="img" aria-label="Hemodynamics">
+<rect width="660" height="110" rx="14" fill="#071218"/>
+<path d="M28 47v16m13-32v48m13-36v24m13-40v56m13-36v16" stroke="#60f4cb" stroke-width="7" stroke-linecap="round"/>
+<text x="106" y="71" font-family="sans-serif" font-size="47" font-weight="700" fill="#edf8f7">Hemodynamics</text>
+</svg>
