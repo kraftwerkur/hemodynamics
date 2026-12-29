@@ -20,6 +20,9 @@ pub struct Observation {
     bridge_retries: u64
     cost_estimate_usd: Option<f64>
     price_source: Option<str>
+    price_date: Option<str>
+    case_id: Option<str>
+    ask: Option<u64>
 }
 
 pub fn observations(raw: str) -> str fails { std.json.Bad } {

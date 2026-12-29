@@ -1,6 +1,6 @@
 """One local observation per upstream attempt. No credentials or prompts."""
 import json, hashlib, os, time, uuid
-from decimal import Decimal
+from pricing import estimate
 from pathlib import Path
 
 def observation(request, body, status, elapsed, rates=None, first=None):
@@ -11,12 +11,7 @@ def observation(request, body, status, elapsed, rates=None, first=None):
     total=usage.get('total_tokens')
     if total is None and None not in (inp,out):total=inp+out
     version=body.get('model')
-    tariff=(rates or {}).get(version)
-    estimate=source=None
-    if tariff and tariff.get('input_per_million') is not None and tariff.get('output_per_million') is not None and None not in (inp,out) and tariff.get('url','').startswith('https://'):
-        source=tariff['url']
-        estimate=float((Decimal(str(tariff['input_per_million']))*inp+
-                        Decimal(str(tariff['output_per_million']))*out)/1000000)
+    amount,source,when=estimate(rates,version,inp,out)
     settings={k:request[k] for k in ('temperature','top_p','max_tokens','max_completion_tokens','seed','reasoning_effort','stream') if k in request}
     error=body.get('error')
     code=error.get('code') if isinstance(error,dict) else None
@@ -27,7 +22,8 @@ def observation(request, body, status, elapsed, rates=None, first=None):
         thinking_tokens=details.get('reasoning_tokens',usage.get('reasoning_tokens')),
         first_word_ms=body.get('first_word_ms',first),latency_ms=elapsed,
         status=status,error=str(code or 'upstream error') if error is not None or status>=400 else None,
-        retries=body.get('retries'),bridge_retries=0,cost_estimate_usd=estimate,price_source=source)
+        retries=body.get('retries'),bridge_retries=0,cost_estimate_usd=float(amount) if amount is not None else None,price_source=source,
+        price_date=when,case_id=request.get("case_id"),ask=request.get("ask"))
 
 def collect(payload, raw, status, elapsed, first=None):
     try: request=json.loads(payload)

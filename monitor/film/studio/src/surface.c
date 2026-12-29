@@ -39,6 +39,14 @@ void hd_shape(int mode,float x,float y,float a,float b,float size,unsigned col,f
  if(mode==1){cairo_set_line_width(c,size);cairo_set_line_cap(c,CAIRO_LINE_CAP_ROUND);cairo_move_to(c,x,y);cairo_line_to(c,a,b);cairo_stroke(c);}
  if(mode>=2){
  cairo_translate(c,x,y);cairo_scale(c,a,b);
+ if(mode==4){
+ cairo_pattern_t *p=cairo_pattern_create_radial(.12,.05,0,0,0,1);
+ cairo_pattern_add_color_stop_rgb(p,0,.21,0,.015);
+ cairo_pattern_add_color_stop_rgb(p,.64,.55,.003,.012);
+ cairo_pattern_add_color_stop_rgb(p,.84,.89,.03,.014);
+ cairo_pattern_add_color_stop_rgb(p,.94,1,.38,.23);
+ cairo_pattern_add_color_stop_rgba(p,1,.89,.06,.02,.48);
+ cairo_set_source(c,p);cairo_pattern_destroy(p);}
  if(mode==3){
  cairo_pattern_t *p=cairo_pattern_create_radial(0,0,0,0,0,1);
  for(int i=0;i<=5;i++){double k=1-i*.2;cairo_pattern_add_color_stop_rgba(p,i*.2,(col>>16)/255.,(col>>8&255)/255.,(col&255)/255.,alpha*k*k*k);}

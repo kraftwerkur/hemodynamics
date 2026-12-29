@@ -6,7 +6,8 @@
 
 Give several AI models the same questions, score every reply, then replay the
 whole run as a race. Each model is a glass vessel that fills as it answers.
-Each peak is one reply, and a tall peak was a slow one. A white X is a miss.
+Each peak is one reply, and a tall peak was a slow one. An X marks a wrong answer.
+A ring marks a right answer in the wrong format. Both count as strict misses.
 Click any peak to read the question, the expected answer and what each model said.
 
 | Mid-race | Finish | One question, every reply |
@@ -56,7 +57,7 @@ On Debian and Ubuntu `hd` can already mean hexdump, so use `./hd` from this fold
 Blood runs the scoring, the replay, the layout and the controls. A small C file
 connects it to SDL2 and Cairo for the window. The glass and liquid are PNG
 layers painted ahead of time by a C++ tool in `tools/`. Small Python scripts
-import recordings and check the results.
+import recordings, classify misses, calculate ranges and check the results.
 
 - [Full guide](docs/guide.md): your own runs, controls, scoring rules, live runs, checks
 - [Recording format](docs/recording.md)

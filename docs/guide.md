@@ -10,15 +10,16 @@ Run every command from the repository root.
 
 The importer reads the report CSV columns model, category, case, score,
 seconds, question, reference and answer. Include the version in the model
-name or the optional model_version column. Each model and case pair must be
-unique. Keep case IDs, prompts and references consistent across models.
+name or the optional model_version column. Each combination of model, case and
+positive ask number must be unique. The optional ask column defaults to 1.
+Reserve the suffix " #N" for repeats. Keep case IDs, prompts and references consistent across models.
 Rows are in completion order within a model. The replay uses the union of
 recorded case IDs. A missing reply shows as "No recorded answer" and never
 counts as a failure. Questions missing from every row cannot be inferred.
 
 Up to eight models fit on desktop. The narrow layout uses four per page
 above five models. Tab, Up/Down, the wheel or the arrows around the page
-number change pages. Runs above eight models start with the best final
+number change pages. All paged runs start with the best final
 exact accuracy. Ties keep input order. Shortened labels keep the version
 suffix and a number matching the full name in the scrollable answer list.
 
@@ -29,7 +30,8 @@ suffix and a number matching the full name in the scrollable answer list.
   judging and the bridge. Original requests could overlap.
 - Every peak represents one reply. Its amplitude above the baseline grows with
   the square root of response time relative to 18.36 seconds, the longest reply.
-  A black mark with a white X means a miss.
+  An X marks a wrong answer. A ring marks a right answer in the wrong format.
+  Both remain strict misses.
 - Accuracy uses completed exact checks only (34 per model at the finish).
   A dash means none yet. Six explanations count toward distance but never
   toward exact accuracy. The answer panel identifies judged and unscored rows.
@@ -39,6 +41,30 @@ Press P or Space to pause, resume or replay. Click a peak or press Enter to
 inspect a question across all five models. Left and Right step through questions.
 Scroll or use Up and Down for long replies. Escape closes the answer, then the
 window. The bottom controls work with the mouse.
+
+## Reading the finish
+
+The large percentage is still strict passes divided by completed scored asks.
+The smaller range weights questions equally, so its centre can differ from the
+headline if repeat counts differ. A single ask gives information about question
+mix only. These are conservative bounds for independent questions from a
+similar population, with no claim that this handpicked set is representative.
+
+**Method.** Average the binary outcomes within each scored question and take
+the mean over questions plus or minus sqrt(ln(40)/(2n)), the 95% Hoeffding
+range clipped to 0-100% and rounded outward. Compare the top two strict
+accuracies on shared questions using their paired mean differences, calling
+a clear lead only for a strict leader whose mean difference exceeds
+sqrt(2 ln(20 m (m-1))/n), where n counts shared groups and m counts models
+(the correction covers all ordered pairs).
+
+Time and estimated USD per correct divide all strict attempt seconds and
+list-price estimates, including misses, by strict passes. Zero passes leaves
+the ratios undefined. The star identifies the unique lowest unrounded cost
+per correct only when every model has the same completed asks, no errors,
+at least one pass and complete strict pricing. Open explanations are excluded.
+See [recording and format rules](recording.md). Regenerate older imported
+JSON from CSV for this version.
 
 ## Install and run
 
@@ -70,6 +96,7 @@ To rebuild every layout and the drop, run `tools/rebuild-art` with a C++17 compi
     ./hd --audit && ./hd --phone --audit
     ./hd --bench && ./hd --phone --bench
     uv run --offline --no-project monitor/test_layout.py
+    uv run --offline --no-project monitor/test_analysis.py
 
 The audit renders each question at both scroll limits. The benchmark measures
 300 unpaced window updates from Blood, excluding startup. Normal playback is
@@ -97,6 +124,19 @@ documents regex as a separate package but does not include it. Scores in the
 run file use the original defaults of 1000 ms, 4000 tokens and USD 0.10.
 Quality averages scored cases. Only accuracy rows feed accuracy comparison.
 A missing resource measurement makes its run mean unknown.
+
+## Repeated asks
+
+Run `uv run --offline --no-project bridge/repeat.py results.csv next-run` to
+count the Precision 40 schedule without opening a connection. Only after
+approval, the explicit --approved-cli-run switch enables the configured
+loopback CLI bridge. It uses three passes of the same prompts, scores strict
+answers locally, leaves explanations ungraded and aborts at the first error.
+Case ID and ask number are stored locally and never appended to prompts.
+Repeats are separate answer screens with the same base ID. Import using
+
+    uv run --offline --no-project monitor/import.py next-run/results.csv next-run/run.json next-run/prices.json
+    ./hd --replay next-run/run.json
 
 ## Optional live run
 

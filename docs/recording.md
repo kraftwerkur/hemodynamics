@@ -7,7 +7,7 @@ Keep this file next to the scores. Use the model, ordered message hash
 (SHA-256 of the sorted-key JSON array, UTF-8, non-ASCII preserved) and
 occurrence order for repeated requests. The UUID identifies a single attempt.
 The bridge does not join records into score files or infer retries from duplicate
-questions. The viewer displays the original recording only.
+questions. The repeat runner joins each reply to its observation UUID before writing CSV.
 
     ./hd observations observations.jsonl > attempts.json
     uv run --offline --no-project bridge/test_recording.py
@@ -23,8 +23,35 @@ The bridge still buffers before replying. Unknowns stay null.
 
 Optional HD_PRICES points to a local JSON object keyed by exact returned
 model identifier. Supply input_per_million and output_per_million in USD
-plus url pointing to the public HTTPS price list. Keep the dated price file
+plus an ISO date in date (YYYY-MM-DD) and url pointing to the public HTTPS price list. Keep the dated price file
 with the run. Only supply standard flat rates, omitting any model where the
-pricing basis is uncertain. The estimate is (input ? input rate + output ?
+pricing basis is uncertain. The estimate is (input * input rate + output *
 output rate) / 1,000,000. It excludes volume discounts and cache adjustments.
 No rates ship here. No price or prompt is fetched by the recorder.
+
+## Repeated asks
+
+See [the guide](guide.md#repeated-asks) for the repeat command.
+
+The importer reads input_tokens, output_tokens and version. It recomputes
+each estimate using the supplied price snapshot (default bridge/prices.json,
+empty until verified). A missing returned version stays unknown. For other
+CSVs without a version column, use an exact identifier in model. Reported
+cost_usd is never substituted for a dated list-price estimate. Token counts
+may be absent even for successful CLI calls. The answer panel uses a dash
+for an absent individual token count. Subscription usage is not an invoice.
+
+## Conservative format annotations
+
+Outer whitespace is ignored for strict comparison. A miss can earn the
+format mark only if the entire last blank-line-separated paragraph is the
+case-sensitive reference, optionally with one exact prefix (Answer:, Final
+answer: or The answer is, each followed by one space), and optionally one
+pair of straight quotes, single backticks, bold asterisks or a plain code
+fence. No arithmetic, rounding, sign removal or substring search is used.
+Question marks, explicit uncertainty or alternatives (or, either, maybe,
+possibly, alternatively, options, unsure, guess), earlier standalone numbers
+and earlier answer labels veto the mark. Candidate lists require a later
+separate paragraph confirming the reference by equality before the last
+paragraph. All other misses stay wrong. This is a narrow syntax check,
+not a judgement of the reasoning. No judge calls are involved.
