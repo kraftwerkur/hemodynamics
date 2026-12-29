@@ -1,0 +1,32 @@
+namespace evalbench
+
+pub fn escape(s: str) -> str {
+    s.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;")
+}
+
+pub fn report(r: Run) -> str {
+    let page = "<!doctype html><meta charset=utf-8><meta name=viewport content='width=device-width, initial-scale=1'><title>Evalbench results</title>"
+    page.push("<style>body{background:#f4f5ef;color:#162b30;font:16px/1.5 system-ui;max-width:52rem;margin:auto;padding:5vw}pre,article{border-radius:12px;padding:1rem;margin-bottom:1rem;white-space:pre-wrap;overflow-wrap:anywhere}pre{background:#163f44;color:white}article{background:white;border-left:5px solid #309688}small{color:#4f6465}h2{font-size:1.1rem}</style>")
+    page.push("<h1>Evalbench results</h1><pre>")
+    page.push(escape(summary(r)))
+    page.push("</pre>")
+    for i in 0..r.cases.len() {
+        let item = r.cases[i]
+        let answer = r.answers[i]
+        let id = escape(item.id)
+        let metric = escape(item.metric)
+        let result = if r.scores[i].quality is .None { "unscored" } else { display(r.scores[i].quality) }
+        let question = escape(item.question)
+        let expected = escape(item.expected)
+        let output = escape(answer.output)
+        let cost = display(answer.cost)
+        let ms = display(answer.latency_ms)
+        let tokens = display(value(r, i, "tokens"))
+        page.push("<article><b>$id / $metric / $result</b><h2>$question</h2>$output\n\n<small>Expected: $expected\n$ms ms | $tokens tokens | USD $cost</small></article>")
+    }
+    page
+}
+
+test "model output is text" {
+    assert escape("<script>&") == "&lt;script&gt;&amp;"
+}

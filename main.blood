@@ -48,6 +48,12 @@ pub fn details(r: Run) -> str {
 }
 
 pub fn dispatch(args: Vec<str>) -> str needs { std.sys.Fs } fails { std.json.Bad } {
+    if args.len() == 3 && args[0] == "html" {
+        let r: Run = std.json.decode(read(args[1]))?
+        if !valid(r) { return "error: inconsistent run\n" }
+        if !save(args[2], report(r)) { return "error: cannot save page\n" }
+        return "saved report\n"
+    }
     if args.len() == 3 && args[0] == "requests" {
         let cases: Vec<Case> = std.json.decode(read(args[1]))?
         return requests(cases, args[2])
@@ -79,7 +85,7 @@ pub fn dispatch(args: Vec<str>) -> str needs { std.sys.Fs } fails { std.json.Bad
         }
         return compare(a, b)
     }
-    "usage: evalbench run BENCH ANSWERS RUN | show RUN | compare BASE RUN | requests BENCH MODEL | replies BENCH RAW\n"
+    "usage: evalbench run BENCH ANSWERS RUN | show RUN | compare BASE RUN | html RUN PAGE | requests BENCH MODEL | replies BENCH RAW\n"
 }
 
 pub fn main() -> u8 {
