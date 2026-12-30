@@ -40,7 +40,7 @@ fn limits(mut child:std.sys.PipeChild)->f64 needs {std.sys.Process} fails {std.s
     child.write_all("{\"jsonrpc\":\"2.0\",\"method\":\"initialized\",\"params\":{}}\n{\"jsonrpc\":\"2.0\",\"id\":2,\"method\":\"account/rateLimits/read\",\"params\":{}}\n")?
     gpt_pct(rpc(mut child,2)?)
 }
-fn meter(exe:str,cwd:str,gpt:bool)->f64 needs {std.sys.Process,std.sys.Env} fails {std.sys.IoError} {
+fn meter(exe:str,cwd:str,gpt:bool,fixture:bool)->f64 needs {std.sys.Process,std.sys.Env} fails {std.sys.IoError} {
     let c=std.sys.command(exe)
     let env:Vec<str>=[]
     for k in ["PATH","SystemRoot","HOME","USERPROFILE","APPDATA","LOCALAPPDATA","TEMP","TMP","CODEX_HOME","CLAUDE_CONFIG_DIR"] {
@@ -52,12 +52,14 @@ fn meter(exe:str,cwd:str,gpt:bool)->f64 needs {std.sys.Process,std.sys.Env} fail
     c.timeout_ns=60000000000
     if gpt {
         c.args=["app-server"]
+        if fixture {c.args=["fake-peer","app-server"]}
         let child=std.sys.spawn_stdin(c)?
         let p=limits(mut child) ?? -1.0
         std.sys.PipeChild.abort(move child)
         return p
     }
     c.args=["-p","/usage","--output-format","json","--no-session-persistence","--model","haiku","--max-budget-usd","0.01"]
+    if fixture {c.args=["fake-peer","-p"]}
     let o=send(c,"")?
     if o.timed_out || o.status!=.Code(0) {return -1.0}
     claude_pct(parse(o.stdout))
@@ -111,4 +113,114 @@ test "fake receipts, client error, unresolved dispatch and resume" {
         std.test.TempDir.close(move d)?
         assert a=="client_crash" && b==a && c=="unresolved" && e=="changed"
     }
+}
+// Meter mode is separate from the default plan. Only a percentage or
+// an unavailable reading is returned, never raw client diagnostics.
+fn meter_pair(gpt:str,claude:str,fixture:bool)->str needs {std.sys.Fs,std.sys.Process,std.sys.Env} fails {std.sys.IoError} {
+    let d=std.test.TempDir.new()?
+    let g=meter(gpt,d.path(),true,fixture) ?? -1.0
+    let c=meter(claude,d.path(),false,fixture) ?? -1.0
+    std.test.TempDir.close(move d)?
+    let result=gate(g,c,false,0,0,0.0,true)
+    if result=="meter" {return "error: unavailable usage, paused\n"}
+    "GPT weekly $g%, Claude session $c% ${if result=="" {"within limits"} else {"paused"}}\n"
+}
+fn fake_peer(mode:str)->str needs {std.sys.Clock,std.sys.Stdio} fails {std.sys.IoError} {
+    if mode=="receipt" {
+        let b=std.bytes.Bytes.new()
+        while b.len()<4194304 {if std.sys.Stdio.read_in(mut b)?==0 {return b.to_str() ?? ""}}
+        return "error: fixture size"
+    }
+    if mode=="app-server" {
+        let input=std.bytes.Bytes.new()
+        while input.len()<4096 {
+            if std.sys.Stdio.read_in(mut input)?==0 {break}
+            let text=input.to_str() ?? ""
+            if text.contains("account/rateLimits/read") {return "{\"id\":2,\"result\":{\"rateLimits\":{\"secondary\":{\"usedPercent\":43}}}}\n"}
+            if text.contains("initialize") {std.sys.Stdio.write_out("{\"id\":1,\"result\":{}}\n")?}
+        }
+        return "error: missing request"
+    }
+    if mode=="-p" {return "{\"num_turns\":0,\"local_command\":\"usage\",\"result\":\"Current session: 24% used\"}\n"}
+    if mode=="slow" {std.sys.Clock.sleep(std.time.Duration{ns:1500000000})}
+    if mode=="crash" {return "error: fake failure"}
+    if mode=="bad" {return "please retry"}
+    if mode=="tool" {return "{\"action\":\"shell\"}"}
+    "{\"action\":\"submit\"}"
+}
+fn simulate(dir:str,mode:str,prompt:str,g:f64,c:f64,timing:bool,total:u64,index:u64)->str needs {std.sys.Fs,std.sys.Process} fails {std.sys.IoError} {
+    let pin=hash_text(prompt)
+    let path="$dir/$index"
+    if std.sys.Fs.exists(path)? {return recorded(path,prompt,pin,"")?}
+    let stop=gate(g,c,timing,total,index,0.0,true)
+    if stop!="" {return stop}
+    let exe=std.sys.Process.self_path()?
+    let command=std.sys.command(exe)
+    let astra=index%2==1
+    command.args=["fake-client",mode.clone()]
+    for arg in client_flags(astra,true,"catalog") {command.args.push(arg.clone())}
+    command.timeout_ns=if mode=="slow" {90000000} else {2000000000}
+    command.env=.Some([])
+    command.cwd="$dir/empty"
+    if !std.sys.Fs.list(command.cwd)?.is_empty() {return "boundary"}
+    std.sys.Fs.create_dir_mode(path,448)?
+    let result="client_crash"
+    try {
+        let o=send(command,prompt)?
+        if o.timed_out {result="deadline"}
+        else if o.status==.Code(0) {
+            result="boundary"
+            if safe_message(o.stdout,astra) is .Some(reply) {
+                let cmd=action(reply)
+                result=if cmd.is_null() {"malformed"} else {val(cmd,"action")}
+            }
+        }
+    } catch {e=>{if e.kind==.TimedOut {result="deadline"}}}
+    if !std.sys.Fs.list(command.cwd)?.is_empty() {result="boundary"}
+    std.sys.Fs.write_atomic("$path/receipt","$pin\n$result")?
+    result
+}
+fn exercise(dir:str)->str needs {std.sys.Fs,std.sys.Process,std.sys.Env} fails {std.sys.IoError} {
+    let exe=std.sys.Process.self_path()?
+    let balance=meter_pair(exe,exe,true)?
+    if !balance.contains("43.0%") || !balance.contains("24.0%") {return "error: fake usage $balance"}
+    std.sys.Fs.create_dir_mode("$dir/empty",448)?
+    let expected=["malformed","submit","client_crash","deadline","malformed"]
+    let modes=["bad","ok","crash","slow","tool"]
+    for i in 0..5 {
+        let x=simulate(dir,modes[i],"input",1.0,1.0,false,i,i)?
+        if x!=expected[i] {return "error: fake process $i $x\n"}
+    }
+    if simulate(dir,"crash","input",1.0,1.0,false,5,1)?!="submit" {return "error: resume\n"}
+    if simulate(dir,"ok","changed",1.0,1.0,false,5,1)?!="changed" {return "error: input\n"}
+    if simulate(dir,"ok","input",85.0,1.0,false,5,5)?!="quota" {return "error: quota\n"}
+    if simulate(dir,"ok","input",0.0,0.0,true,5,5)?!="timing" {return "error: timing\n"}
+    if simulate(dir,"ok","input",0.0,0.0,false,293,5)?!="cap" {return "error: cap\n"}
+    std.sys.Fs.create_dir_mode("$dir/5",448)?
+    if simulate(dir,"ok","input",0.0,0.0,false,5,5)?!="unresolved" {return "error: claim\n"}
+    "Fake quota pair and 11 dispatch checks passed.\n"
+}
+fn self_check()->str needs {std.sys.Fs,std.sys.Process,std.sys.Env} fails {std.sys.IoError} {
+    let d=std.test.TempDir.new()?
+    let result=exercise(d.path()) ?? "error: fake run failed\n"
+    std.test.TempDir.close(move d)?
+    result
+}
+// Echo only the normalized receipt over private pipes. No client installation,
+// working files or credentials are needed in a replay process.
+fn fixture_turn(raw:str)->std.json.Value needs {std.sys.Process} fails {std.sys.IoError} {
+    let c=std.sys.command(std.sys.Process.self_path()?)
+    c.args=["fake-peer","receipt"]
+    c.env=.Some([])
+    c.timeout_ns=3000000000
+    let o=send(c,raw)?
+    if o.timed_out || o.status!=.Code(0) {return .Null}
+    parse(o.stdout)
+}
+fn preflight_ok(t:std.json.Value,elapsed:f64)->bool {
+    let p=field(t,"preflight")
+    let model=val(t,"requested_model")
+    if val(t,"requested_effort")!="medium" || std.f64.abs(real(field(t,"limits"),"deadline_s")+elapsed-real(t,"deadline_s"))>0.000001 {return false}
+    if model=="gpt-6.3-astra" {return val(p,"verbosity")=="low" && field(p,"plan_only_stub").encode()=="true" && field(p,"output_cap").is_null() && (val(t,"error")=="deadline" || val(t,"finish_reason")=="turn.completed")}
+    model=="claude-haiku-5-5" && val(t,"reported_model")==model && number(p,"output_cap")==128000 && field(p,"plan_only_stub").encode()=="false" && val(t,"finish_reason")=="end_turn"
 }

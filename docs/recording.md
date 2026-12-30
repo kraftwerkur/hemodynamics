@@ -55,3 +55,7 @@ and earlier answer labels veto the mark. Candidate lists require a later
 separate paragraph confirming the reference by equality before the last
 paragraph. All other misses stay wrong. This is a narrow syntax check,
 not a judgement of the reasoning. No judge calls are involved.
+
+For a separately approved single attempt, `./hd proxy --approved-cli-run`
+prints a temporary loopback URL, accepts one JSON POST with Content-Length,
+records the response and exits. Run without the flag for an offline check.

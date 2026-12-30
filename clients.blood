@@ -1,0 +1,87 @@
+namespace evalbench
+// The former subscription contract is exercised only against local peers.
+// No live schedule or private question is distributed with the evaluator.
+fn client_flags(astra:bool,job:bool,catalog:str)->Vec<str> {
+    let system=if job {"Reply with one action as plain JSON text. The test program executes it. No tools are needed."} else {"Answer only the supplied question. Do not use tools."}
+    if !astra {
+        return ["-p","--model","claude-haiku-5-5","--effort","medium","--tools","","--strict-mcp-config","--setting-sources","","--no-session-persistence","--system-prompt",system,"--output-format","json"]
+    }
+    let args:Vec<str>=["exec","--ignore-user-config","--skip-git-repo-check","--ephemeral","--web-search","disabled","--json","-s","read-only","-c","project_doc_max_bytes=0"]
+    for k in "shell_tool unified_exec multi_agent multi_agent_v2 apps plugins goals image_generation view_image browser_use in_app_browser computer_use sleep_tool tool_suggest hooks code_mode_host code_mode model_catalog_lookup model_catalog_in_context".split(" ") {
+        args.push("--disable")
+        args.push(k.clone())
+    }
+    for k in ["skills.include_instructions","include_environment_context","include_permissions_instructions","include_apps_instructions"] {
+        args.push("-c")
+        args.push("$k=false")
+    }
+    for flag in ["-c","model_catalog_json=${std.json.encode(catalog)}","--effort","medium","-m","gpt-6.3-astra","-"] {args.push(flag.clone())}
+    args
+}
+fn empty_activity(v:std.json.Value)->bool {
+    if v is .Object{values,..} {
+        for i in 0..values.len() {if !empty_activity(values[i]) {return false}}
+        return true
+    }
+    v.is_null() || v.encode()=="0" || v.encode()=="false" || v.encode()=="[]"
+}
+fn safe_message(raw:str,astra:bool)->Option<str> {
+    if astra {
+        let lines=raw.trim().split("\n")
+        if lines.len()<4 {return .None}
+        let answer:Option<str>=.None
+        for i in 0..lines.len() {
+            let e=parse(lines[i])
+            let kind=val(e,"type")
+            let item=field(e,"item")
+            if i<2 || i+1==lines.len() {
+                let expected=if i==0 {"thread.started"} else if i==1 {"turn.started"} else {"turn.completed"}
+                if kind!=expected || !item.is_null() {return .None}
+                if i+1==lines.len() {
+                    for k in ["input_tokens","output_tokens","cached_input_tokens","reasoning_output_tokens"] {
+                        if field(field(e,"usage"),k).as_u64() is .None {return .None}
+                    }
+                }
+            } else {
+                if kind!="item.started" && kind!="item.updated" && kind!="item.completed" {return .None}
+                let t=val(item,"type")
+                if t!="agent_message" && t!="reasoning" {return .None}
+                if kind=="item.completed" && t=="agent_message" {
+                    answer=field(item,"text").as_str()
+                    if answer is .None {return .None}
+                }
+            }
+        }
+        return answer
+    }
+    let v=parse(raw)
+    if val(v,"type")!="result" || val(v,"subtype")!="success" || field(v,"is_error").encode()!="false" || number(v,"num_turns")!=1 || field(v,"permission_denials").encode()!="[]" {return .None}
+    if val(v,"stop_reason")!="end_turn" && val(v,"stop_reason")!="stop_sequence" {return .None}
+    let u=field(v,"usage")
+    let server=field(u,"server_tool_use")
+    let helpers=field(v,"subagent_stats")
+    if field(server,"web_search_requests").encode()!="0" || field(server,"web_fetch_requests").encode()!="0" || field(helpers,"spawned").encode()!="0" || !empty_activity(server) || !empty_activity(helpers) {return .None}
+    if !empty_activity(field(u,"iterations")) {return .None}
+    for name in ["queued_turn_count","tool_use","tool_calls"] {if !empty_activity(field(v,name)) {return .None}}
+    for k in ["input_tokens","output_tokens","cache_read_input_tokens","cache_creation_input_tokens"] {if field(u,k).as_u64() is .None {return .None}}
+    let usage=field(v,"modelUsage")
+    let model="claude-haiku-5-5"
+    let info=field(usage,model)
+    if usage.len()!=1 || field(info,"webSearchRequests").encode()!="0" || (!field(info,"canonicalModel").is_null() && val(info,"canonicalModel")!=model) {return .None}
+    field(v,"result").as_str()
+}
+fn envelope(astra:bool,answer:str)->str {
+    let text=std.json.encode(answer)
+    if astra {return "{\"type\":\"thread.started\"}\n{\"type\":\"turn.started\"}\n{\"type\":\"item.completed\",\"item\":{\"type\":\"agent_message\",\"text\":$text}}\n{\"type\":\"turn.completed\",\"usage\":{\"input_tokens\":3,\"output_tokens\":1,\"cached_input_tokens\":0,\"reasoning_output_tokens\":0}}\n"}
+    "{\"type\":\"result\",\"subtype\":\"success\",\"is_error\":false,\"num_turns\":1,\"permission_denials\":[],\"stop_reason\":\"end_turn\",\"usage\":{\"input_tokens\":3,\"output_tokens\":1,\"cache_read_input_tokens\":0,\"cache_creation_input_tokens\":0,\"server_tool_use\":{\"web_search_requests\":0,\"web_fetch_requests\":0}},\"subagent_stats\":{\"spawned\":0},\"modelUsage\":{\"claude-haiku-5-5\":{\"webSearchRequests\":0}},\"result\":$text}"
+}
+test "subscription envelope rejects active tools and unexpected agents" {
+    for astra in [true,false] {
+        let normal=envelope(astra,"ok")
+        assert safe_message(normal,astra)==.Some("ok")
+        let changed=if astra {normal.replace("agent_message","command_execution")} else {normal.replace("\"spawned\":0","\"spawned\":1")}
+        assert safe_message(changed,astra) is .None
+        let flags=client_flags(astra,true,"catalog")
+        assert flags.contains("medium")
+    }
+}

@@ -47,7 +47,7 @@ pub fn details(r: Run) -> str {
     out
 }
 
-pub fn dispatch(args: Vec<str>) -> str needs { std.sys.Fs } fails { std.json.Bad } {
+pub fn dispatch(args: Vec<str>) -> str needs { std.sys.Fs,std.sys.Process } fails { std.json.Bad } {
     if args.len()==1 && args[0]=="proof" {return proof()?}
     if args.len()==2 && args[0]=="check" {return check_export(read(args[1]),read("monitor/film/studio/replay.json"))?}
     if (args.len()==3 || args.len()==4) && args[0]=="import" {
@@ -57,6 +57,7 @@ pub fn dispatch(args: Vec<str>) -> str needs { std.sys.Fs } fails { std.json.Bad
         if !save(args[2],s) {return "error: cannot save replay\n"}
         return "Replay saved.\n"
     }
+    if args.len()==4 && args[0]=="ladder" && args[1]=="run" && args[2]=="--replay" {return audit_b(args[3])}
     if args.len()>=2 && args[0]=="ladder" && args[1]=="run" {return pilot_run(args)}
     if args.len()==3 && args[0]=="ladder" && args[1]=="audit" {return audit_b(args[2])}
     if args.len()==2 && args[0]=="ladder" {return ladder(read(args[1]),"ladder-report")?}
@@ -117,7 +118,17 @@ pub fn dispatch(args: Vec<str>) -> str needs { std.sys.Fs } fails { std.json.Bad
 pub fn main() -> u8 {
     provide { std.sys.Host } {
         let args = std.os.args()
-        let out = if args.len()>0 && args[0]=="proxy" {proxy(args) ?? "error: proxy failed\n"} else if args.len()>0 && args[0]=="layouts" {layouts(args) ?? "error: window test failed\n"} else if args.len()>0 && args[0]=="repeat" {repeat40(args) ?? "error: repeat failed\n"} else {dispatch(args) ?? "error: missing file or invalid JSON\n"}
+        let out = if args.len()==2 && args[0]=="ladder" && args[1]=="self-test" {self_check() ?? "error: offline test failed\n"}
+        else if args.len()==4 && args[0]=="ladder" && args[1]=="limits" {meter_pair(args[2],args[3],false) ?? "error: unavailable usage\n"}
+        else if args.len()>2 && args[0]=="fake-client" {
+            let reply=fake_peer(args[1]) ?? "error: fake failure"
+            if reply.starts_with("error:") {reply} else {envelope(args[2]=="exec",reply)}
+        }
+        else if args.len()==2 && args[0]=="fake-peer" {fake_peer(args[1]) ?? "error: fixture failed"}
+        else if args.len()>0 && args[0]=="proxy" {proxy(args) ?? "error: proxy failed\n"}
+        else if args.len()>0 && args[0]=="layouts" {layouts(args) ?? "error: window test failed\n"}
+        else if args.len()>0 && args[0]=="repeat" {repeat40(args) ?? "error: repeat failed\n"}
+        else {dispatch(args) ?? "error: missing file or invalid JSON\n"}
         try { std.sys.Stdio.write_out(out)? } catch { std.sys.IoError { .. } => { return 1 } }
         if out.starts_with("error:") || out.starts_with("usage:") { return 1 }
         0

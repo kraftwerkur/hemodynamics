@@ -196,9 +196,19 @@ and 12 lanes on desktop and phone, including repeated-case verdicts.
 
 Ladder runs offline. The former 30-session pilot is retired. One attempt
 was already spent before retirement. No approval flag can reactivate it.
-Use `./hd ladder audit ROOT` with a private archive outside this repository.
-It checks the sealed inputs and compares standalone turns with completed
+Use `./hd ladder run --replay ROOT` with a private archive outside this repository.
+It checks the sealed inputs, reconstructs each payload hash from action history, and compares standalone turns with completed
 sessions. Submitted repairs are never executed. Job outcomes come from the
 original action receipts. Optimization answers are graded again from the
 original problem data. A deadline without an answer has no numeric score.
 The quota adapters are unverified against live subscriptions.
+
+    ./hd ladder self-test
+
+This starts only copies of the evaluator as fake clients. It checks both
+quota protocols, action recovery, timeouts, client failures, timing holds,
+quota and total limits, changed inputs and interrupted claims. The live
+quota reader accepts paths to the two subscription clients under the
+separate `ladder limits` command. The retired schedule has no live dispatch
+path. Before a future study, supply a reviewed Blood-only schedule, connect
+the approved clients and enforce the broker sandbox for untrusted edits.
