@@ -61,7 +61,7 @@ fn observation(req:std.json.Value,body:std.json.Value,code:u64,ms:f64,first:Opti
     let reason=val(err,"code")
     let error:Option<str>=.None
     if !err.is_null() || code>=400 {error=.Some(if reason.is_empty() {"upstream error"} else {reason.clone()})}
-    let when=if field(body,"first_word_ms").is_null() {first} else {field(body,"first_word_ms").as_f64()}
+    let when=if first is .Some(_) {first} else {field(body,"first_word_ms").as_f64()}
     let think=if field(details,"reasoning_tokens").is_null() {field(u,"reasoning_tokens")} else {field(details,"reasoning_tokens")}
     Observation{id:id.clone(),messages_sha256:hash_text(canonical(field(req,"messages"))),model:field(req,"model").as_str(),version:field(body,"model").as_str(),
         settings_json:if settings.is_empty() {.None} else {.Some("{${std.text.join(settings,", ")}}")},
@@ -70,41 +70,35 @@ fn observation(req:std.json.Value,body:std.json.Value,code:u64,ms:f64,first:Opti
 }
 struct Wire {code:u64,raw:str,first:Option<f64>}
 fn unavailable()->Wire {Wire{code:502,raw:"{\"error\":{\"code\":\"bridge_transport\"}}",first:.None}}
-fn decode_wire(s:str,first:Option<f64>)->Wire {
-    let pos=std.text.find(s,"\r\n\r\n") ?? s.len()
-    if pos>=s.len() {return unavailable()}
-    let header=s[0..pos].clone()
-    let parts=header.split(" ")
-    if parts.len()<2 || !header.starts_with("HTTP/") {return unavailable()}
-    let code=std.num.parse_u64(parts[1]) ?? 0
-    if code<100 || code>599 {return unavailable()}
-    let raw=s[pos+4..s.len()].clone()
-    for line in std.text.lower(header).split("\r\n") {
-        if line.starts_with("transfer-encoding:") {return unavailable()}
-        if line.starts_with("content-length:") && (std.num.parse_u64(line[15..line.len()].trim()) ?? 999999999)!=raw.len() {return unavailable()}
-    }
-    Wire{code:code,raw:raw,first:first}
-}
 fn exchange(fd:std.os.Fd,payload:str)->Wire needs {std.sys.Net,std.sys.Clock} fails {std.sys.IoError} {
     let start=std.sys.Clock.now()
-    std.sys.Net.send(fd,"POST /v1/chat/completions HTTP/1.0\r\nHost: 127.0.0.1:18379\r\nContent-Type: application/json\r\nConnection: close\r\nContent-Length: ${payload.len()}\r\n\r\n$payload")?
+    std.sys.Net.send(fd,"POST /v1/chat/completions HTTP/1.1\r\nHost: 127.0.0.1:18379\r\nContent-Type: application/json\r\nConnection: close\r\nContent-Length: ${payload.len()}\r\n\r\n$payload")?
     std.sys.Net.set_nonblocking(fd,true)?
     let b=std.bytes.Bytes.new()
-    let first:Option<f64>=.None
-    while b.len()<16777216 && std.sys.Clock.now()-start<210000000000 {
+    let d=decoder()
+    let last=start
+    let total:u64=0
+    while total<67108864 && std.sys.Clock.now()-last<210000000000 {
+        b.clear()
         try {
-            if std.sys.Net.recv_upto(fd,mut b,65536)?==0 {return decode_wire(b.to_str() ?? "",first)}
+            if std.sys.Net.recv_upto(fd,mut b,65536)?==0 {return finish(d)}
         } catch {e=>{
             if e.kind!=.WouldBlock {fail e}
             std.sys.Clock.sleep(std.time.Duration{ns:1000000})
             continue
         }}
-        if first is .None && first_content(b.to_str() ?? "") {first=.Some((std.sys.Clock.now()-start).to_f64()/1000000.0)}
+        last=std.sys.Clock.now()
+        total+=b.len()
+        feed(mut d,b,(last-start).to_f64()/1000000.0)
+        if d.state>=8 {return finish(d)}
     }
     unavailable()
 }
 fn forward(payload:str)->Wire needs {std.sys.Net,std.sys.Clock} fails {std.sys.IoError,std.Malformed} {
-    let addr=std.sys.SocketAddr.parse("127.0.0.1:18379")?
+    forward_to(payload,"18379")?
+}
+fn forward_to(payload:str,port:str)->Wire needs {std.sys.Net,std.sys.Clock} fails {std.sys.IoError,std.Malformed} {
+    let addr=std.sys.SocketAddr.parse("127.0.0.1:$port")?
     let fd=std.sys.Net.connect(addr,.Some(std.os.Timespec{sec:10,nsec:0}))?
     let w=exchange(fd,payload) ?? unavailable()
     std.sys.Net.close(move fd)?
@@ -177,7 +171,6 @@ fn repeat40(args:Vec<str>)->str needs {std.sys.Fs,std.sys.Random,std.sys.Net,std
     }
     "600 attempts saved.\n"
 }
-// One loopback request per explicit invocation. No replay command opens a socket.
 fn post_body(raw:str)->str {
     let i=std.text.find(raw,"\r\n\r\n") ?? raw.len()
     if i>=raw.len() || !raw.starts_with("POST ") {return ""}
@@ -209,13 +202,13 @@ fn receive_post(fd:std.os.Fd)->str needs {std.sys.Net,std.sys.Clock} fails {std.
     }
     ""
 }
-fn serve_one(client:std.os.Fd,path:str,rates:std.json.Value)->str needs {std.sys.Net,std.sys.Clock,std.sys.Fs,std.sys.Random} fails {std.sys.IoError,std.os.Errno} {
+fn serve_one(client:std.os.Fd,path:str,rates:std.json.Value,port:str)->str needs {std.sys.Net,std.sys.Clock,std.sys.Fs,std.sys.Random} fails {std.sys.IoError,std.os.Errno} {
     let payload=receive_post(client)?
     let request=parse(payload)
     if !request.is_object() {return "error: invalid POST\n"}
     let id=std.Uuid.v4()?.text()
     let start=std.sys.Clock.now()
-    let w=forward(payload) ?? unavailable()
+    let w=forward_to(payload,port) ?? unavailable()
     let elapsed=(std.sys.Clock.now()-start).to_f64()/1000000.0
     let row=observation(request,body_of(w.raw),w.code,elapsed,w.first,rates,id)
     append_line(path,std.json.encode(row))?
@@ -231,10 +224,13 @@ fn proxy(args:Vec<str>)->str needs {std.sys.Net,std.sys.Clock,std.sys.Fs,std.sys
     let response=try {
         let port=std.sys.Net.local_port(listener)?
         std.sys.Stdio.write_out("http://127.0.0.1:$port\n")?
-        let client=std.sys.Net.accept(listener)?
-        let result=serve_one(client,path,rates) ?? "error: bridge failed\n"
-        std.sys.Net.close(move client)?
-        result
+        while true {
+            let client=std.sys.Net.accept(listener)?
+            let result=serve_one(client,path,rates,"18379") ?? "error: bridge failed\n"
+            std.sys.Net.close(move client)?
+            std.sys.Stdio.write_out(result)?
+        }
+        ""
     } catch {e=>{std.sys.Net.close(move listener)?;fail e}}
     std.sys.Net.close(move listener)?
     response

@@ -1,0 +1,8 @@
+{
+  "calls": 5, "turns": 4, "job_s": 120, "puzzle_s": 60,
+  "gpt_week": 75, "claude_session": 70,
+  "sessions": [
+    {"id":"example-a","arm":"job","model":"local","prompt":"Repair the example."},
+    {"id":"example-b","arm":"puzzle","model":"local","prompt":"Sort 3, 1, 2."}
+  ]
+}

@@ -41,23 +41,14 @@ fn action(s:str)->std.json.Value {
     }
     .Null
 }
-fn pilot_run(args:Vec<str>)->str needs {std.sys.Fs} {
-    if args.len()==3 && !args[2].starts_with("--") {
-        let dir=args[2]
-        let raw=read("$dir/hashes.json")
-        if hash_text(raw)!="8b1e01f1a133ecf9ea8e1713bd3606e79b70796dcaf3ba358b2b5d8af1cedf53" {return "error: unexpected schedule\n"}
-        for f in ["jobs.json","key.json","questions.json","schedule.json","seed.json"] {
-            if hash_text(read("$dir/$f"))!=val(parse(raw),f) {return "error: changed $f\n"}
-        }
-        return pilot_run(["ladder","run"])
-    }
-    if args.len()!=2 {return "error: retired schedule, dispatch disabled\n"}
-    "Dry run only. Retired B2: 30 sessions, medium, 293 remaining calls (1 already used). 12 turns/900s per job, 1/300s per puzzle. GPT weekly 85%, Claude session 80%. No eligible schedule. Zero requests.\n"
-}
-fn audit_b(root:str)->str needs {std.sys.Fs,std.sys.Process} {
-    let base="$root/private-pilot-b"
+fn audit_archive(root:str)->str needs {std.sys.Fs,std.sys.Process} {
+    let config=parse(read("$root/archive.json"))
+    let limits=read_limits(config)
+    let count=number(config,"count")
+    let base="$root/${val(config,"inputs")}"
+    let records="$root/${val(config,"records")}"
     let hashes=read("$base/hashes.json")
-    if hash_text(hashes)!="5d884add95bf3ed8e29b07347957c8d33be94c6d76194ca1839ae8206c2096f3" {return "error: manifest\n"}
+    if !valid_limits(limits) || count==0 || hash_text(hashes)!=val(config,"manifest_sha256") {return "error: manifest\n"}
     for f in ["key.json","schedule.json","questions.json","jobs.json","seed.json"] {
         if hash_text(read("$base/$f"))!=val(parse(hashes),f) {return "error: changed $f\n"}
     }
@@ -68,30 +59,31 @@ fn audit_b(root:str)->str needs {std.sys.Fs,std.sys.Process} {
     let tokens:u64=0
     let unknown:u64=0
     let out=""
-    for n in 1..19 {
-        let path="$root/private-run-b/${index2(n)}"
+    if !plan.is_array() || count>plan.len() {return "error: archive size\n"}
+    for n in 1..count+1 {
+        let path="$records/${index2(n)}"
         let p=plan.at(n-1) ?? .Null
         let id=val(p,"case")
         let q=field(key,id)
         let job=val(p,"arm")=="job"
-        let deadline=if job {900} else {300}
+        let deadline=if job {limits.job_s} else {limits.puzzle_s}
         let r=parse(read("$path/result.json"))
         let rows=field(r,"turns")
         let bad:u64=0
         let history:Vec<str>=[]
         let elapsed=0.0
         let status=""
-        if rows.len()<1 || rows.len()>if job {12} else {1} || field(r,"complete").encode()!="true" {return "error: turns $n\n"}
+        if rows.len()<1 || rows.len()>if job {limits.turns} else {1} || field(r,"complete").encode()!="true" {return "error: turns $n\n"}
         for i in 0..rows.len() {
             let stem="$path/${index2(i+1)}"
             let t=fixture_turn(read("$stem.json")) ?? .Null
             if !preflight_ok(t,elapsed) {return "error: recorded preflight $n $i\n"}
             for side in ["before","after"] {
                 let meter=field(t,side)
-                if !field(meter,"gpt_week").is_number() || !field(meter,"claude_session").is_number() || field(meter,"reserve_ok").encode()!="true" || gate(real(meter,"gpt_week"),real(meter,"claude_session"),field(meter,"timing").encode()!="false",calls,i,elapsed,job)!="" {return "error: recorded gate $n $i\n"}
+                if !field(meter,"gpt_week").is_number() || !field(meter,"claude_session").is_number() || field(meter,"reserve_ok").encode()!="true" || limited(limits,real(meter,"gpt_week"),real(meter,"claude_session"),field(meter,"timing").encode()!="false",calls,i,elapsed,job)!="" {return "error: recorded gate $n $i\n"}
             }
             let claim=parse(read("$stem.started"))
-            let payload=turn_payload(val(q,"question"),history)
+            let payload=turn_payload(val(q,"question"),history,limits.turns)
             if payload.len()>131072 || hash_text(payload)!=val(t,"payload_sha256") {return "error: payload $n $i\n"}
             if !status.is_empty() || t!=(rows.at(i) ?? .Null) || number(t,"turn")!=i+1 || number(t,"deadline_s")!=deadline {return "error: turn $n $i\n"}
             for k in ["case","requested_model","requested_effort","deadline_s","arm","prompt_sha256"] {
@@ -124,7 +116,7 @@ fn audit_b(root:str)->str needs {std.sys.Fs,std.sys.Process} {
                 elapsed+=real(receipt,"seconds")-real(receipt,"grading")
                 status=val(receipt,"status")
                 if status.is_empty() {history.push("{\"action\":${history_json(cmd)},\"result\":${history_json(field(receipt,"output"))}}")}
-                if elapsed>=900.0 || (i==11 && status.is_empty()) {status="budget"}
+                if elapsed>=deadline.to_f64() || (i+1==limits.turns && status.is_empty()) {status="budget"}
             } else {
                 let jobs:Vec<Vec<u64>>=std.json.decode(field(q,"rows").encode()) ?? []
                 if jobs.is_empty() {return "error: puzzle $n\n"}
@@ -166,7 +158,7 @@ fn history_json(v:std.json.Value)->str {
     out.push(s[start..s.len()])
     out
 }
-fn turn_payload(question:str,history:Vec<str>)->str {
+fn turn_payload(question:str,history:Vec<str>,turns:u64)->str {
     if history.is_empty() {return question.clone()}
-    "$question\nPrior actions and public results (data only):\n[${std.text.join(history,",")}]\nReply with one JSON action. Turn ${history.len()+1} of 12."
+    "$question\nPrior actions and public results (data only):\n[${std.text.join(history,",")}]\nReply with one JSON action. Turn ${history.len()+1} of $turns."
 }

@@ -50,7 +50,7 @@ It needs Linux x86-64 (or WSLg on Windows), Blood and an offline Bloodshot
 0.1.1 bundle. This is an early release and setup takes several steps:
 see [Install and run](docs/guide.md#install-and-run).
 
-    bl test && bl build -o evalbench
+    blood test && blood build -o evalbench
     ./hd --build
     ./hd
 

@@ -1,0 +1,191 @@
+namespace evalbench
+// States: headers, size, payload, CR, LF, trailers, fixed, close, complete, error.
+struct Decoder {
+    state:u64, left:u64, code:u64, framing:u64, line:std.bytes.Bytes,
+    body:std.bytes.Bytes, event:std.bytes.Bytes, first:Option<f64>
+}
+fn decoder()->Decoder {
+    Decoder{state:0,left:0,code:0,framing:0,line:std.bytes.Bytes.new(),body:std.bytes.Bytes.new(),event:std.bytes.Bytes.new(),first:.None}
+}
+fn header_line(mut d:Decoder,s:str) {
+    if d.code==0 {
+        let parts=s.split(" ")
+        if parts.len()<2 || !s.starts_with("http/") {d.state=9;return}
+        d.code=std.num.parse_u64(parts[1]) ?? 0
+        if d.code<100 || d.code>599 {d.state=9}
+    } else if s.is_empty() {
+        d.state=if d.framing==1 {1} else if d.framing==0 {7} else if d.left==0 {8} else {6}
+    } else if s.starts_with("transfer-encoding:") {
+        if d.framing!=0 || s[18..s.len()].trim()!="chunked" {d.state=9}
+        d.framing=1
+    } else if s.starts_with("content-length:") {
+        if d.framing!=0 {d.state=9}
+        d.framing=2
+        d.left=std.num.parse_u64(s[15..s.len()].trim()) ?? 999999999
+        if d.left>67108864 {d.state=9}
+    } else if !s.contains(":") {d.state=9}
+}
+fn frame_line(mut d:Decoder,s:str) {
+    if d.state==0 {header_line(mut d,s);return}
+    if d.state==5 {
+        if s.is_empty() {d.state=8} else if !s.contains(":") {d.state=9}
+        return
+    }
+    let parts=s.split(";")
+    let digits=parts[0].trim()
+    if digits.is_empty() {d.state=9;return}
+    d.left=0
+    for i in 0..digits.len() {
+        let c=digits.byte(i).to_u64()
+        if c>=48 && c<=57 {d.left=d.left*16+(c-48)}
+        else if c>=97 && c<=102 {d.left=d.left*16+(c-87)}
+        else {d.state=9;return}
+        if d.left>67108864 {d.state=9;return}
+    }
+    d.state=if d.left==0 {5} else {2}
+}
+fn feed(mut d:Decoder,b:std.bytes.Bytes,ms:f64) {
+    for i in 0..b.len() {
+        let c=b.byte(i)
+        if d.state>=8 {d.state=9;return}
+        if d.state==0 || d.state==1 || d.state==5 {
+            if c==10 {
+                let line=d.line.to_str() ?? ""
+                if !line.ends_with("\r") {d.state=9;return}
+                let s=std.text.lower(line[0..line.len()-1])
+                d.line.clear()
+                frame_line(mut d,s)
+            } else {
+                if d.line.len()>=8192 {d.state=9;return}
+                d.line.push_byte(c)
+            }
+        } else if d.state==3 {d.state=if c==13 {4} else {9}}
+        else if d.state==4 {d.state=if c==10 {1} else {9}}
+        else {
+            d.body.push_byte(c)
+            if d.first is .None {
+                if c==10 {
+                    if first_content(d.event.to_str() ?? "") {d.first=.Some(ms)}
+                    d.event.clear()
+                } else {d.event.push_byte(c)}
+            }
+            if d.state!=7 {
+                d.left-=1
+                if d.left==0 {d.state=if d.state==2 {3} else {8}}
+            }
+        }
+    }
+}
+fn finish(d:Decoder)->Wire {
+    if d.state!=8 && d.state!=7 {return unavailable()}
+    let raw=d.body.to_str() ?? ""
+    if raw.len()!=d.body.len() {return unavailable()}
+    Wire{code:d.code,raw:raw,first:d.first}
+}
+fn decode_wire(s:str,first:Option<f64>)->Wire {
+    let d=decoder()
+    d.first=first
+    let b=std.bytes.Bytes.new()
+    b.push_str(s)
+    feed(mut d,b,0.0)
+    finish(d)
+}
+test "chunk extensions, trailers, truncation, competing framing" {
+    let h="HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n"
+    let s="$h\r\n1;tag=abc\r\n{\r\n1\r\n}\r\n0\r\nX-End: true\r\n\r\n"
+    assert decode_wire(s,.None).raw=="{}"
+    for i in 0..s.len() {assert decode_wire(s[0..i],.None).code==502}
+    assert decode_wire("${h}Content-Length: 1\r\n\r\n0\r\n\r\n",.None).code==502
+}
+fn fake_http() ->str needs {std.sys.Net,std.sys.Clock,std.sys.Stdio} fails {std.sys.IoError,std.Malformed} {
+    let listener=std.sys.Net.listen(std.sys.SocketAddr.parse("127.0.0.1:0")?,std.sys.ListenOptions{})?
+    try {
+    let port=std.sys.Net.local_port(listener)?
+    std.sys.Stdio.write_out("$port\n")?
+    for n in 0..3 {
+        let fd=std.sys.Net.accept(listener)?
+        try {
+        let body=receive_post(fd)?
+        assert body=="{}"
+        std.sys.Net.send(fd,"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n3;part=1\r\nda")?
+        std.sys.Clock.sleep(std.time.Duration{ns:5000000})
+        let event="a: {\"choices\":[{\"delta\":{\"content\":\"yes\"}}]}\n\n"
+        let h=""
+        std.text.push_hex_u64(mut h,event.len(),2)
+        std.sys.Net.send(fd,"t\r\n$h\r\n$event\r\n")?
+        std.sys.Clock.sleep(std.time.Duration{ns:120000000})
+        if n<2 {std.sys.Net.send(fd,"0\r\nX-Check: true\r\n\r\n")?}
+        } catch {e=>{std.sys.Net.close(move fd)?;fail e}}
+        std.sys.Net.close(move fd)?
+    }
+    } catch {e=>{std.sys.Net.close(move listener)?;fail e}}
+    std.sys.Net.close(move listener)?
+    ""
+}
+// Drive both loopback hops without opening the configured provider port.
+fn relay_cases(listener:std.os.Fd,port:str,path:str)->str needs {std.sys.Net,std.sys.Clock,std.sys.Fs,std.sys.Random} fails {std.sys.IoError,std.Malformed} {
+    let local=std.sys.Net.local_port(listener)?
+    let addr=std.sys.SocketAddr.parse("127.0.0.1:$local")?
+    for n in 0..3 {
+        let fd=std.sys.Net.connect(addr,.Some(std.os.Timespec{sec:2,nsec:0}))?
+        let reply=try {
+            std.sys.Net.send(fd,"POST / HTTP/1.1\r\nContent-Length: 2\r\n\r\n{}")?
+            let client=std.sys.Net.accept(listener)?
+            let result=serve_one(client,path,.Null,port) ?? "error"
+            std.sys.Net.close(move client)?
+            let bytes=std.bytes.Bytes.new()
+            while std.sys.Net.recv_upto(fd,mut bytes,65536)?>0 {}
+            decode_wire(bytes.to_str() ?? "",.None)
+        } catch {e=>{std.sys.Net.close(move fd)?;fail e}}
+        std.sys.Net.close(move fd)?
+        if n==2 {
+            if reply.code!=502 {return "error: accepted truncation\n"}
+        } else if reply.code!=200 || !first_content(reply.raw) {return "error: relay response\n"}
+    }
+    let rows=read(path).trim().split("\n")
+    if rows.len()!=3 {return "error: record count\n"}
+    for i in 0..2 {
+        let r=parse(rows[i])
+        if number(r,"status")!=200 || !field(r,"first_word_ms").is_number() || real(r,"first_word_ms")+50.0>=real(r,"latency_ms") {return "error: stream timing\n"}
+    }
+    if number(parse(rows[2]),"status")!=502 {return "error: missing truncation record\n"}
+    "Two streamed replies timed before trailers, truncation refused. Three attempts recorded.\n"
+}
+fn check_http(mut peer:std.sys.PipeChild,path:str)->str needs {std.sys.Net,std.sys.Clock,std.sys.Process,std.sys.Fs,std.sys.Random} fails {std.sys.IoError,std.Malformed} {
+    let b=std.bytes.Bytes.new()
+    let size=peer.read_within(mut b,2000000000)?
+    let port=b.to_str()?.trim()
+    let listener=std.sys.Net.listen(std.sys.SocketAddr.parse("127.0.0.1:0")?,std.sys.ListenOptions{})?
+    let out=relay_cases(listener,port,path) ?? "error: relay test\n"
+    std.sys.Net.close(move listener)?
+    out
+}
+fn wire_check()->str needs {std.sys.Net,std.sys.Clock,std.sys.Process,std.sys.Fs,std.sys.Random,std.sys.Env} fails {std.sys.IoError} {
+    let cmd=std.sys.command(std.sys.Process.self_path()?)
+    cmd.args=["fake-http"]
+    cmd.timeout_ns=5000000000
+    let temp=std.test.TempDir.new()?
+    let peer=try {std.sys.spawn_stdin(cmd)?} catch {e=>{std.test.TempDir.close_quiet(move temp);fail e}}
+    let path=temp.path()
+    let result=check_http(mut peer,"$path/attempts") ?? "error: fake HTTP\n"
+    std.sys.PipeChild.abort(move peer)
+    std.test.TempDir.close(move temp)?
+    result
+}
+test "one byte reads and split UTF-8 across chunks" {
+    let s="HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n2;ext=x\r\nab\r\n1\r\n"
+    let d=decoder()
+    let b=std.bytes.Bytes.new()
+    for i in 0..s.len() {
+        b.clear()
+        b.push_byte(s.byte(i))
+        feed(mut d,b,1.0)
+    }
+    b.clear()
+    b.push_byte(195)
+    b.push_str("\r\n1\r\n")
+    b.push_byte(169)
+    b.push_str("\r\n0\r\n\r\n")
+    feed(mut d,b,2.0)
+    assert finish(d).raw=="abé"
+}

@@ -88,10 +88,10 @@ JSON from CSV for this version.
 Use Linux x86-64 with X11 or WSLg on display :0, bubblewrap, taskset,
 SDL2 and Cairo development files, Liberation Serif, Sans and Mono, and the
 offline Bloodshot 0.1.1 bundle. Set BLOODSHOT to its root (blood, work and deps),
-LLVM_ROOT to the LLVM prefix containing bin/clang and put the isolated Blood
-0.0.21 bl wrapper on PATH. See [build pins](../monitor/version.txt).
+LLVM_ROOT to the LLVM prefix containing bin/clang and put the Blood
+0.0.21 compiler (`blood`) on PATH. For the window toolchain see [build pins](../monitor/version.txt).
 
-    bl test && bl build -o evalbench
+    blood test && blood build -o evalbench
     ./hd --build
     ./hd
 
@@ -177,12 +177,13 @@ baselines do not yield a percentage.
 
 Build from the project root and use the original CSV export for the replay comparison.
 
-    bl check
-    bl test
-    bl build evalbench.main -o evalbench
+    blood check
+    blood test
+    blood build evalbench.main -o evalbench
     ./hd proof
     ./hd check results.csv
-    ./hd ladder run
+    ./hd ladder run examples/schedule.json
+    ./hd wire-check
 
 The proof compares the four scoring fields against separate Blood arithmetic
 on the examples, on a changed answer and latency, and on 20,000 synthetic
@@ -191,11 +192,15 @@ process timings in [measurements](measurements.txt) are historical. The new
 proof does not launch the previous evaluator.
 
 The CSV check verifies the original digest and compares all point data and
-running statistics with the bundled replay. The window tests exercise 1?8
+running statistics with the bundled replay. The window tests exercise 1 through 8
 and 12 lanes on desktop and phone, including repeated-case verdicts.
 
-Ladder runs offline. The former 30-session pilot is retired. One attempt
-was already spent before retirement. No approval flag can reactivate it.
+Ladder previews a JSON schedule offline. Each session needs a unique ID,
+model, prompt and arm (job or puzzle). Set positive integer limits as in
+[the example](../examples/schedule.json). The total cap must allow one
+call per session and cannot exceed the sum of turn budgets. Each puzzle
+uses one turn. Missing and invalid schedules fail without sending anything.
+
 Use `./hd ladder run --replay ROOT` with a private archive outside this repository.
 It checks the sealed inputs, reconstructs each payload hash from action history, and compares standalone turns with completed
 sessions. Submitted repairs are never executed. Job outcomes come from the
@@ -209,6 +214,31 @@ This starts only copies of the evaluator as fake clients. It checks both
 quota protocols, action recovery, timeouts, client failures, timing holds,
 quota and total limits, changed inputs and interrupted claims. The live
 quota reader accepts paths to the two subscription clients under the
-separate `ladder limits` command. The retired schedule has no live dispatch
-path. Before a future study, supply a reviewed Blood-only schedule, connect
-the approved clients and enforce the broker sandbox for untrusted edits.
+separate `ladder limits` command. Live study dispatch remains disabled.
+
+## Isolated repair submissions
+
+Use a Linux x86-64 host with glibc, user namespaces, `/usr/bin/bwrap`
+(bubblewrap) and `/usr/bin/prlimit` (util-linux). Set `HD_TOOLCHAIN` to the
+absolute path of a trusted installation with `blood/blood`, `blood/std-store`,
+`llvm/usr/bin/clang` and `llvm/usr/lib` below it. The runtime expects libc
+and the x86-64 loader in `/usr/lib`. Run from the repository root.
+
+    ./hd sandbox-check
+    ./hd sandbox examples/isolation temp
+
+`./hd sandbox SOURCE INPUT` takes a trusted directory containing only the
+submission's public sources and passes INPUT as a single argument. The
+directory may contain untrusted code. Only regular top-level Blood files
+are copied, up to 256 KiB each and 1 MiB combined. Keep tests and answers
+outside that directory. Treat the program's output as untrusted data.
+
+Compilation and execution use separate network and filesystem namespaces,
+a fresh temporary filesystem and an empty inherited environment. The
+compiler sees read-only system files and toolchain. Execution gets only
+the binary, loader, libc and temporary space. Each phase stops above
+64 KiB of combined output. Build limits are 30 seconds elapsed, 25 CPU
+seconds and 4 GiB of address space per process. Runtime limits are
+2 seconds elapsed, 1 CPU second and 256 MiB of address space per process.
+The sandbox check exercises a live loopback listener, a host-only file,
+temporary storage, an infinite loop, memory pressure and excess output.

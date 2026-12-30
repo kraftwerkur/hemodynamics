@@ -1,0 +1,35 @@
+namespace evalbench
+struct RunLimits {calls:u64,turns:u64,job_s:u64,puzzle_s:u64,gpt:u64,claude:u64}
+fn read_limits(v:std.json.Value)->RunLimits {
+    RunLimits{calls:number(v,"calls"),turns:number(v,"turns"),job_s:number(v,"job_s"),puzzle_s:number(v,"puzzle_s"),gpt:number(v,"gpt_week"),claude:number(v,"claude_session")}
+}
+fn valid_limits(l:RunLimits)->bool {
+    l.calls>0 && l.turns>0 && l.turns<=10000 && l.job_s>0 && l.job_s<=86400 && l.puzzle_s>0 && l.puzzle_s<=86400 && l.gpt>0 && l.gpt<=100 && l.claude>0 && l.claude<=100
+}
+fn preview(v:std.json.Value)->str {
+    let l=read_limits(v)
+    let items=field(v,"sessions")
+    if !valid_limits(l) || !items.is_array() || items.len()==0 {return "error: missing schedule or invalid limits\n"}
+    let ids:Set<str>=Set.new()
+    let slots:u64=0
+    for i in 0..items.len() {
+        let r=items.at(i) ?? .Null
+        let arm=val(r,"arm")
+        let id=val(r,"id").trim()
+        if id=="" || !ids.insert(id.clone()) || val(r,"model").trim()=="" || val(r,"prompt").trim()=="" || (arm!="job" && arm!="puzzle") {return "error: invalid session $i\n"}
+        slots+=if arm=="job" {l.turns} else {1}
+    }
+    if l.calls<items.len() || l.calls>slots {return "error: invalid call budget\n"}
+    "Dry run: ${items.len()} sessions, ${l.calls} calls maximum, ${l.turns} turns/${l.job_s}s per job, 1/${l.puzzle_s}s per puzzle. GPT weekly ${l.gpt}%, Claude session ${l.claude}%. Zero requests.\n"
+}
+fn schedule_run(args:Vec<str>)->str needs {std.sys.Fs} {
+    if args.len()!=3 || args[2].starts_with("--") {return "error: supply a schedule file. Dispatch disabled.\n"}
+    preview(parse(read(args[2])))
+}
+test "schedule is required and bounded" {
+    assert preview(parse("{}")).starts_with("error:")
+    let row="{\"id\":\"x\",\"model\":\"m\",\"arm\":\"job\",\"prompt\":\"test\"}"
+    let a="{\"turns\":3,\"calls\":2,\"job_s\":45,\"puzzle_s\":35,\"gpt_week\":60,\"claude_session\":70,\"sessions\":["
+    assert preview(parse("$a$row]}")).contains("3 turns/45s")
+    assert preview(parse("$a$row,$row]}")).starts_with("error:")
+}

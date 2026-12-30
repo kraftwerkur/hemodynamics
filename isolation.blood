@@ -1,0 +1,111 @@
+namespace evalbench
+// Only a fresh flat source snapshot crosses the build boundary.
+fn snapshot(src:str,dst:str)->bool needs {std.sys.Fs} fails {std.sys.IoError} {
+    let total:u64=0
+    let package=false
+    for entry in std.sys.Fs.list(src)? {
+        let name=entry.name
+        if name==".blood" || !name.ends_with(".blood") {continue}
+        if entry.kind!=.File || name.starts_with(".") || name.contains("/") {return false}
+        let bytes=std.sys.Fs.read_regular_bounded_nofollow("$src/$name",262144)?
+        total+=bytes.len()+1
+        if total>1048576 {return false}
+        let text=bytes.to_str() ?? ""
+        if text.len()!=bytes.len() {return false}
+        std.sys.Fs.write_atomic("$dst/$name",text)?
+        if name=="package.blood" {package=true}
+    }
+    package
+}
+fn jail(dir:str,tools:str,build:bool,input:str)->std.sys.Command {
+    let cmd=std.sys.command("/usr/bin/prlimit")
+    cmd.env=.Some([])
+    cmd.timeout_ns=if build {30000000000} else {2000000000}
+    cmd.args=[if build {"--nproc=128"} else {"--nproc=1"},"--core=0","--nofile=128",if build {"--cpu=25"} else {"--cpu=1"},
+        if build {"--as=4294967296"} else {"--as=268435456"},
+        if build {"--fsize=134217728"} else {"--fsize=65536"},
+        "--","/usr/bin/bwrap","--unshare-all","--unshare-user","--disable-userns","--die-with-parent",
+        "--new-session","--cap-drop","ALL","--clearenv","--size","67108864","--tmpfs","/tmp",
+        "--setenv","HOME","/tmp","--setenv","LANG","C.UTF-8"]
+    if build {
+        for a in ["--ro-bind","/usr","/usr","--symlink","usr/lib","/lib","--symlink","usr/lib","/lib64",
+            "--symlink","usr/bin","/bin","--proc","/proc","--dev","/dev",
+            "--ro-bind","$tools/blood","/blood","--ro-bind","$tools/llvm","/llvm",
+            "--setenv","PATH","/blood:/llvm/usr/bin:/usr/bin","--setenv","LD_LIBRARY_PATH","/llvm/usr/lib",
+            "--setenv","BLOOD_CC","/llvm/usr/bin/clang","--setenv","RAYON_NUM_THREADS","2",
+            "--bind","$dir/src","/work","--chdir","/work","--","/blood/blood","build","-o","answer"] {cmd.args.push(a.clone())}
+    } else {
+        for a in ["--ro-bind","/usr/lib/libc.so.6","/usr/lib/libc.so.6",
+            "--ro-bind","/usr/lib/ld-linux-x86-64.so.2","/lib64/ld-linux-x86-64.so.2",
+            "--ro-bind","$dir/src/answer","/answer","--chdir","/tmp","--","/answer",input.clone()] {cmd.args.push(a.clone())}
+    }
+    cmd.stderr=.MergeStdout
+    cmd
+}
+fn restricted(cmd:std.sys.Command,build:bool)->str needs {std.sys.Process} fails {std.sys.IoError} {
+    let child=std.sys.spawn_stdin(cmd)?
+    child.close_stdin()
+    let bytes=std.bytes.Bytes.new()
+    while true {
+        let n=try {child.read_within(mut bytes,cmd.timeout_ns)?} catch {_=>{
+            std.sys.PipeChild.abort(move child)
+            return "error: timeout or pipe failure\n"
+        }}
+        if bytes.len()>65536 {
+            std.sys.PipeChild.abort(move child)
+            return "error: output limit\n"
+        }
+        if n==0 {break}
+    }
+    let status=std.sys.PipeChild.close_exit(move child)?
+    if status==.Code(137) || status==.Code(152) || status==.Signal(9) || status==.Signal(24) {return "error: CPU limit\n"}
+    if status!=.Code(0) {return if build {"error: build failed\n"} else {"error: execution failed\n"}}
+    bytes.to_str() ?? "error: invalid output\n"
+}
+fn isolated(dir:str,src:str,tools:str,input:str)->str needs {std.sys.Fs,std.sys.Process} fails {std.sys.IoError} {
+    std.sys.Fs.create_dir_mode("$dir/src",448)?
+    if !snapshot(src,"$dir/src")? {return "error: source snapshot\n"}
+    let result=restricted(jail(dir,tools,true,""),true)?
+    if result.starts_with("error:") {return result}
+    if std.sys.Fs.lstat("$dir/src/answer")?.kind!=.File {return "error: missing binary\n"}
+    restricted(jail(dir,tools,false,input),false)?
+}
+fn sandbox(args:Vec<str>)->str needs {std.sys.Fs,std.sys.Process,std.sys.Env} fails {std.sys.IoError} {
+    let tools=std.os.env("HD_TOOLCHAIN") ?? ""
+    if args.len()!=3 || !tools.starts_with("/") {return "error: set HD_TOOLCHAIN and use sandbox SOURCE INPUT\n"}
+    let temp=std.test.TempDir.new_in("/tmp","hd-")?
+    let result=isolated(temp.path(),args[1],tools,args[2]) ?? "error: sandbox unavailable\n"
+    std.test.TempDir.close(move temp)?
+    result
+}
+fn probe_runs(dir:str,tools:str,port:u64)->str needs {std.sys.Fs,std.sys.Process} fails {std.sys.IoError} {
+    std.sys.Fs.write_atomic("$dir/outside","visible")?
+    if read("$dir/outside")!="visible" {return "error: sentinel\n"}
+    let result=isolated(dir,"examples/isolation",tools,"temp")?
+    if result!="fresh" {return "error: temp $result\n"}
+    for input in ["temp","127.0.0.1:$port","$dir/outside","flood","loop","memory"] {
+        let out=restricted(jail(dir,tools,false,input),false)?
+        let ok=if input=="temp" {out=="fresh"}
+            else if input=="flood" {out=="error: output limit\n"}
+            else if input=="loop" {out=="error: CPU limit\n" || out=="error: timeout or pipe failure\n"}
+            else if input=="memory" {out=="error: execution failed\n"}
+            else {out=="blocked"}
+        if !ok {return "error: failed probe $input (${out.len()} bytes)\n"}
+    }
+    "Private temp verified. Network, outside read, flood, loop and memory probes blocked.\n"
+}
+fn check_jail()->str needs {std.sys.Net,std.sys.Process,std.sys.Env,std.sys.Fs} fails {std.sys.IoError,std.Malformed} {
+    let tools=std.os.env("HD_TOOLCHAIN") ?? ""
+    if !tools.starts_with("/") {return "error: HD_TOOLCHAIN required\n"}
+    let addr=std.sys.SocketAddr.parse("127.0.0.1:0")?
+    let temp=std.test.TempDir.new_in("/tmp","hd-test-")?
+    let result=try {
+        let listener=std.sys.Net.listen(addr,std.sys.ListenOptions{})?
+        let port=std.sys.Net.local_port(listener) ?? 0
+        let out=if port==0 {"error: listener\n"} else {probe_runs(temp.path(),tools,port.to_u64()) ?? "error: probe I/O\n"}
+        std.sys.Net.close(move listener)?
+        out
+    } catch {e=>{std.test.TempDir.close_quiet(move temp);fail e}}
+    std.test.TempDir.close(move temp)?
+    result
+}

@@ -65,11 +65,14 @@ fn meter(exe:str,cwd:str,gpt:bool,fixture:bool)->f64 needs {std.sys.Process,std.
     claude_pct(parse(o.stdout))
 }
 fn gate(g:f64,c:f64,timing:bool,calls:u64,turn:u64,elapsed:f64,job:bool)->str {
+    limited(RunLimits{calls:64,turns:12,job_s:900,puzzle_s:300,gpt:85,claude:80},g,c,timing,calls,turn,elapsed,job)
+}
+fn limited(l:RunLimits,g:f64,c:f64,timing:bool,calls:u64,turn:u64,elapsed:f64,job:bool)->str {
     if timing {return "timing"}
     if !(g>=0.0 && g<=100.0 && c>=0.0 && c<=100.0) {return "meter"}
-    if g>=85.0 || c>=80.0 {return "quota"}
-    if calls>=293 {return "cap"}
-    if elapsed<0.0 || (job && (turn>=12 || elapsed>=900.0)) || (!job && (turn>=1 || elapsed>=300.0)) {return "deadline"}
+    if g>=l.gpt.to_f64() || c>=l.claude.to_f64() {return "quota"}
+    if calls>=l.calls {return "cap"}
+    if elapsed<0.0 || (job && (turn>=l.turns || elapsed>=l.job_s.to_f64())) || (!job && (turn>=1 || elapsed>=l.puzzle_s.to_f64())) {return "deadline"}
     ""
 }
 // A directory claim survives a crash, even if no receipt can be written.
@@ -93,8 +96,8 @@ test "offline usage sources and caps" {
     assert gate(0.0,80.0,false,0,0,0.0,true)=="quota"
     assert gate(0.0,-1.0,true,0,0,0.0,true)=="timing"
     assert gate(0.0,-1.0,false,0,0,0.0,true)=="meter"
-    assert gate(0.0,0.0,false,293,0,0.0,true)=="cap"
-    assert gate(0.0,0.0,false,292,11,899.0,true)==""
+    assert gate(0.0,0.0,false,64,0,0.0,true)=="cap"
+    assert gate(0.0,0.0,false,63,11,899.0,true)==""
     assert gate(0.0,0.0,false,0,12,0.0,true)=="deadline"
     assert gate(0.0,0.0,false,0,0,300.0,false)=="deadline"
     assert action("not an action").is_null()
@@ -195,7 +198,7 @@ fn exercise(dir:str)->str needs {std.sys.Fs,std.sys.Process,std.sys.Env} fails {
     if simulate(dir,"ok","changed",1.0,1.0,false,5,1)?!="changed" {return "error: input\n"}
     if simulate(dir,"ok","input",85.0,1.0,false,5,5)?!="quota" {return "error: quota\n"}
     if simulate(dir,"ok","input",0.0,0.0,true,5,5)?!="timing" {return "error: timing\n"}
-    if simulate(dir,"ok","input",0.0,0.0,false,293,5)?!="cap" {return "error: cap\n"}
+    if simulate(dir,"ok","input",0.0,0.0,false,64,5)?!="cap" {return "error: cap\n"}
     std.sys.Fs.create_dir_mode("$dir/5",448)?
     if simulate(dir,"ok","input",0.0,0.0,false,5,5)?!="unresolved" {return "error: claim\n"}
     "Fake quota pair and 11 dispatch checks passed.\n"

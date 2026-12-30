@@ -57,9 +57,9 @@ pub fn dispatch(args: Vec<str>) -> str needs { std.sys.Fs,std.sys.Process } fail
         if !save(args[2],s) {return "error: cannot save replay\n"}
         return "Replay saved.\n"
     }
-    if args.len()==4 && args[0]=="ladder" && args[1]=="run" && args[2]=="--replay" {return audit_b(args[3])}
-    if args.len()>=2 && args[0]=="ladder" && args[1]=="run" {return pilot_run(args)}
-    if args.len()==3 && args[0]=="ladder" && args[1]=="audit" {return audit_b(args[2])}
+    if args.len()==4 && args[0]=="ladder" && args[1]=="run" && args[2]=="--replay" {return audit_archive(args[3])}
+    if args.len()>=2 && args[0]=="ladder" && args[1]=="run" {return schedule_run(args)}
+    if args.len()==3 && args[0]=="ladder" && args[1]=="audit" {return audit_archive(args[2])}
     if args.len()==2 && args[0]=="ladder" {return ladder(read(args[1]),"ladder-report")?}
     if args.len()==2 && (args[0]=="ladder-grade" || args[0]=="ladder-report" || args[0]=="ladder-replay") {return ladder(read(args[1]),args[0])?}
     if args.len()==2 && (args[0]=="ladder-values" || args[0]=="ladder-expressions") {
@@ -124,7 +124,11 @@ pub fn main() -> u8 {
             let reply=fake_peer(args[1]) ?? "error: fake failure"
             if reply.starts_with("error:") {reply} else {envelope(args[2]=="exec",reply)}
         }
+        else if args.len()==1 && args[0]=="fake-http" {fake_http() ?? "error: server\n"}
+        else if args.len()==1 && args[0]=="wire-check" {wire_check() ?? "error: wire\n"}
         else if args.len()==2 && args[0]=="fake-peer" {fake_peer(args[1]) ?? "error: fixture failed"}
+        else if args.len()==1 && args[0]=="sandbox-check" {check_jail() ?? "error: sandbox check\n"}
+        else if args.len()>0 && args[0]=="sandbox" {sandbox(args) ?? "error: sandbox failure\n"}
         else if args.len()>0 && args[0]=="proxy" {proxy(args) ?? "error: proxy failed\n"}
         else if args.len()>0 && args[0]=="layouts" {layouts(args) ?? "error: window test failed\n"}
         else if args.len()>0 && args[0]=="repeat" {repeat40(args) ?? "error: repeat failed\n"}

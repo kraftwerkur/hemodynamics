@@ -1,7 +1,10 @@
 # Optional attempt records
 
-The Blood bridge forwards one approved request to a loopback service on port 18379.
-It uses an HTTP/1.0 socket with connection close. Chunked replies are rejected. The replay never starts it. Use a fresh HD_RECORDS
+The Blood bridge serves sequential requests until interrupted. It forwards each
+POST to the loopback service on port 18379 and decodes HTTP/1.1 chunks,
+including extensions and trailers. Truncated frames fail. Responses are limited
+to 64 MiB on the wire and 210 seconds of inactivity. Replay never starts the
+listener. Use a fresh HD_RECORDS
 file for each run (default observations.jsonl). Each line is one attempt.
 Keep this file next to the scores. Use the model, ordered message hash
 (SHA-256 of the sorted-key JSON array, UTF-8, non-ASCII preserved) and
@@ -10,7 +13,7 @@ The bridge does not join records into score files or infer retries from duplicat
 questions. The repeat runner joins each reply to its observation UUID before writing CSV.
 
     ./hd observations observations.jsonl > attempts.json
-    bl test
+    blood test
 
 The adapter records requested model, returned model identifier in version
 (which can itself be an alias), selected generation settings, elapsed ms,
@@ -56,6 +59,6 @@ separate paragraph confirming the reference by equality before the last
 paragraph. All other misses stay wrong. This is a narrow syntax check,
 not a judgement of the reasoning. No judge calls are involved.
 
-For a separately approved single attempt, `./hd proxy --approved-cli-run`
-prints a temporary loopback URL, accepts one JSON POST with Content-Length,
-records the response and exits. Run without the flag for an offline check.
+After approval, `./hd proxy --approved-cli-run` prints a temporary loopback
+URL. Send one JSON POST per connection with a Content-Length header. Stop
+the listener with Ctrl+C. Without the flag it opens no connection.
