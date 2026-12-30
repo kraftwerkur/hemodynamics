@@ -1,5 +1,5 @@
 namespace evalbench
-// The former subscription contract is exercised only against local peers.
+// Shared by direct dispatch and offline peers.
 // No live schedule or private question is distributed with the evaluator.
 fn client_flags(astra:bool,job:bool,catalog:str)->Vec<str> {
     let system=if job {"Reply with one action as plain JSON text. The test program executes it. No tools are needed."} else {"Answer only the supplied question. Do not use tools."}

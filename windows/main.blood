@@ -1,0 +1,33 @@
+namespace clean
+// WSL interop reconstructs the host environment. Apply the allowlist on Windows.
+fn launch(args:Vec<str>)->str needs {std.sys.Env,std.sys.Stdio,std.sys.Process,std.sys.Fs} fails {std.sys.IoError} {
+    if args.len()<3 || !std.sys.Fs.list(".")?.is_empty() {return ""}
+    let cmd=std.sys.command(args[0])
+    let env:Vec<str>=[]
+    for k in ["PATH","SystemRoot","USERPROFILE","APPDATA","LOCALAPPDATA","TEMP","TMP","ProgramFiles","ProgramFiles(x86)","COMSPEC","PATHEXT","HOMEDRIVE","HOMEPATH"] {
+        let v=std.os.env(k) ?? "";if v!="" {env.push("$k=$v")}
+    }
+    cmd.env=.Some(env)
+    cmd.timeout_ns=std.num.parse_u64(args[1]) ?? 0
+    if cmd.timeout_ns==0 {return ""}
+    for i in 2..args.len() {cmd.args.push(args[i].clone())}
+    let bytes=std.bytes.Bytes.new()
+    while bytes.len()<1048576 {if std.sys.Stdio.read_in(mut bytes)?==0 {break}}
+    if bytes.len()>=1048576 {return ""}
+    let child=std.sys.spawn_stdin(cmd)?
+    if bytes.len()>0 {
+        try {child.write_all(bytes.view_of())?} catch {e=>{std.sys.PipeChild.abort(move child);fail e}}
+    }
+    let o=std.sys.PipeChild.close(move child)?
+    if o.timed_out {return "HD_TIMEOUT"}
+    if o.status!=.Code(0) {return ""}
+    o.stdout
+}
+pub fn main()->u8 {
+    provide {std.sys.Host} {
+        let text=launch(std.os.args()) ?? ""
+        if text=="" {return 1}
+        try {std.sys.Stdio.write_out(text)?} catch {_=>{return 1}}
+        0
+    }
+}

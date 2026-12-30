@@ -1,0 +1,136 @@
+namespace evalbench
+@derive(std.Json)
+struct Attempt {
+    requested_model:str, returned_model:Option<str>, status:str, answer:Option<str>,
+    input_tokens:Option<u64>, output_tokens:Option<u64>, cached:Option<u64>,
+    cache_write:Option<u64>, elapsed_ms:u64, question_sha256:str
+}
+fn interpret(mut record:Attempt,raw:str,astra:bool) {
+    let v=parse(raw)
+    let u=field(v,"usage")
+    if astra {
+        for line in raw.split("\n") {
+            let event=parse(line)
+            if val(event,"type")=="turn.completed" {u=field(event,"usage")}
+            if field(event,"model").is_str() {record.returned_model=field(event,"model").as_str()}
+        }
+    } else if field(v,"modelUsage") is .Object{keys,values} && keys.len()==1 {
+        record.returned_model=.Some(keys[0].clone())
+        if val(values[0],"canonicalModel")!="" {record.returned_model=field(values[0],"canonicalModel").as_str()}
+    }
+    record.input_tokens=field(u,"input_tokens").as_u64()
+    record.output_tokens=field(u,"output_tokens").as_u64()
+    record.cached=field(u,if astra {"cached_input_tokens"} else {"cache_read_input_tokens"}).as_u64()
+    record.cache_write=field(u,"cache_creation_input_tokens").as_u64()
+    if record.returned_model is .Some(name) && name!=record.requested_model {record.status="wrong_model";return}
+    record.status="invalid_reply"
+    if safe_message(raw,astra) is .Some(text) && !text.trim().is_empty() {
+        record.answer=.Some(text.clone());record.status="ok"
+    }
+}
+fn windows_name(path:str)->str {
+    if !path.starts_with("/mnt/") || path.len()<8 || path.byte(6)!=47 {return ""}
+    let drive=path[5..6].clone();let rest=path[6..path.len()].clone().replace("/","\\");"$drive:$rest"
+}
+fn run_clean(exe:str,flags:Vec<str>,payload:str,cwd:str,ns:u64)->std.sys.Output needs {std.sys.Fs,std.sys.Process,std.sys.Env} fails {std.sys.IoError} {
+    let win=exe.ends_with(".exe")
+    let cmd=std.sys.command(exe)
+    let env:Vec<str>=[]
+    if win {
+        let path=std.sys.Process.self_path()?
+        let base=path[0..path.len()-"evalbench".len()].clone()
+        cmd.program="${base}windows/clean.exe"
+        cmd.args=[windows_name(exe),"$ns"]
+        env.push("WSL_INTEROP=${std.os.env("WSL_INTEROP") ?? ""}")
+    } else {
+        for k in ["HOME","PATH","LANG"] {
+            let v=std.os.env(k) ?? ""
+            if v!="" {env.push("$k=$v")}
+        }
+    }
+    for a in flags {cmd.args.push(a.clone())}
+    cmd.cwd=cwd.clone()
+    cmd.timeout_ns=if win {ns+5000000000} else {ns}
+    cmd.env=.Some(env)
+    send(cmd,payload)?
+}
+fn one_attempt(exe:str,model:str,q:str,dir:str,approved:bool,job:bool,catalog:str,ns:u64,fake:str)->str needs {std.sys.Fs,std.sys.Process,std.sys.Env,std.sys.Clock} fails {std.sys.IoError} {
+    let astra=model=="gpt-6.3-astra"
+    if (!astra && model!="claude-haiku-5-5") || q.trim()=="" || q.len()>131072 || ns==0 || !exe.starts_with("/") {return "error: invalid input\n"}
+    if !approved {return "Dry run. $model, medium, no tools. Zero requests.\n$q\n"}
+    if std.sys.Fs.exists(dir)? {return "error: already claimed. No resend.\n"}
+    if astra && catalog=="" {return "error: missing model catalog\n"}
+    let flags:Vec<str>=[]
+    if fake!="" {flags.push("ask-fixture");flags.push(fake.clone())}
+    for flag in client_flags(astra,job,catalog) {flags.push(flag.clone())}
+    let tmp=std.os.env("HD_WINDOWS_TEMP") ?? ""
+    if exe.ends_with(".exe") && (windows_name(tmp)=="" || windows_name(exe)=="") {return "error: use mounted drive paths and HD_WINDOWS_TEMP\n"}
+    std.sys.Fs.create_dir_mode(dir,448)?
+    let cwd=std.test.TempDir.new_in(if exe.ends_with(".exe") {tmp.clone()} else {"/var/tmp"},"hd-empty-")?
+    let a=Attempt{requested_model:model.clone(),returned_model:.None,status:"client_error",answer:.None,input_tokens:.None,output_tokens:.None,cached:.None,cache_write:.None,elapsed_ms:0,question_sha256:hash_text(q)}
+    let start=std.sys.Clock.now()
+    try {
+        if std.sys.Fs.list(cwd.path())?.is_empty() {
+            let o=run_clean(exe,flags,q,cwd.path(),ns)?
+            if o.timed_out || o.stdout=="HD_TIMEOUT" {a.status="timeout"}
+            else if o.status==.Code(0) {interpret(mut a,o.stdout,astra)}
+        }
+    } catch {e=>{a.status=if e.kind==.TimedOut {"timeout"} else {"client_error"}}}
+    a.elapsed_ms=(std.sys.Clock.now()-start)/1000000
+    std.test.TempDir.close_quiet(move cwd)
+    std.sys.Fs.write_atomic("$dir/result.json",std.json.encode(a))?
+    if a.status!="ok" {return "error: ${a.status}\n"}
+    "ok\n"
+}
+fn ask(args:Vec<str>)->str needs {std.sys.Fs,std.sys.Process,std.sys.Env,std.sys.Clock} fails {std.sys.IoError} {
+    if args.len()==3 && args[1]=="--version" {
+        let t=std.test.TempDir.new_in(std.os.env("HD_WINDOWS_TEMP") ?? "/var/tmp","hd-version-")?
+        let out=try {
+            let o=run_clean(args[2],["--version"],"",t.path(),15000000000)?
+            if o.status==.Code(0) {o.stdout.clone()} else {"error: version\n"}
+        } catch {_=>{"error: launch\n"}}
+        std.test.TempDir.close_quiet(move t)
+        return out
+    }
+    if (args.len()!=7 && args.len()!=8) || args[1]!="--client" || args[3]!="--model" || (args.len()==8 && args[7]!="--approved-cli-run") {return "error: ask --client PATH --model MODEL QUESTION DIR [--approved-cli-run]\n"}
+    one_attempt(args[2],args[4],read(args[5]),args[6],args.len()==8,false,std.os.env("HD_CATALOG") ?? "",300000000000,"")?
+}
+fn ask_fixture(args:Vec<str>)->str needs {std.sys.Stdio,std.sys.Clock,std.sys.Fs} fails {std.sys.IoError} {
+    let data=std.bytes.Bytes.new()
+    while std.sys.Stdio.read_in(mut data)?!=0 {}
+    if (data.to_str() ?? "")!="fixture" || !std.sys.Fs.list(".")?.is_empty() || !args.contains("medium") {return "error: fixture input\n"}
+    let astra=args[2]=="exec"
+    let reply=envelope(astra,"answer")
+    if args[1]=="timeout" {std.sys.Clock.sleep(std.time.Duration{ns:1500000000})}
+    if args[1]=="crash" {return "error: crash\n"}
+    if args[1]=="bad" {return "{"}
+    if args[1]=="tool" {return if astra {reply.replace("agent_message","command_execution")} else {reply.replace("\"spawned\":0","\"spawned\":1")}}
+    if args[1]=="wrong" {return if astra {reply.replace("\"turn.completed\"","\"turn.completed\",\"model\":\"wrong\"")} else {reply.replace("claude-haiku-5-5","wrong")}}
+    reply
+}
+fn scenarios(root:str)->str needs {std.sys.Fs,std.sys.Process,std.sys.Env,std.sys.Clock} fails {std.sys.IoError} {
+    let exe=std.sys.Process.self_path()?
+    for model in ["claude-haiku-5-5","gpt-6.3-astra"] {
+        let modes=["good","tool","crash","timeout","bad","wrong"]
+        let want=["ok","invalid_reply","client_error","timeout","invalid_reply","wrong_model"]
+        for i in 0..modes.len() {
+            let path="$root/$model-$i"
+            let dry=one_attempt(exe,model,"fixture",path,false,false,"catalog",1000000000,modes[i])?
+            if !dry.starts_with("Dry run") || std.sys.Fs.exists(path)? {return "error: approval\n"}
+            let sent=one_attempt(exe,model,"fixture",path,true,false,"catalog",if i==3 {80000000} else {2000000000},modes[i])?
+            let before=read("$path/result.json")
+            let a=parse(before)
+            if val(a,"status")!=want[i] {return "error: $model $i $sent"}
+            if i==0 && (val(a,"answer")!="answer" || number(a,"input_tokens")!=3 || number(a,"output_tokens")!=1) {return "error: record\n"}
+            let again=one_attempt(exe,model,"fixture",path,true,false,"catalog",1000000000,"good")?
+            if !again.contains("already claimed") || read("$path/result.json")!=before {return "error: resend\n"}
+        }
+    }
+    "Both clients passed all 8 scenarios each.\n"
+}
+fn ask_check()->str needs {std.sys.Fs,std.sys.Process,std.sys.Env,std.sys.Clock} fails {std.sys.IoError} {
+    let t=std.test.TempDir.new_in("/var/tmp","hd-proof-")?
+    let out=scenarios(t.path()) ?? "error: fixture setup\n"
+    std.test.TempDir.close(move t)?
+    out
+}

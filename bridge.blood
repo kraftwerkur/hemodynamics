@@ -70,8 +70,8 @@ fn observation(req:std.json.Value,body:std.json.Value,code:u64,ms:f64,first:Opti
 }
 struct Wire {code:u64,raw:str,first:Option<f64>}
 fn unavailable()->Wire {Wire{code:502,raw:"{\"error\":{\"code\":\"bridge_transport\"}}",first:.None}}
-fn exchange(fd:std.os.Fd,payload:str,client:std.os.Fd,relay:bool,mut sent:bool,start:u64)->Wire needs {std.sys.Net,std.sys.Clock} fails {std.sys.IoError} {
-    std.sys.Net.send(fd,"POST /v1/chat/completions HTTP/1.1\r\nHost: 127.0.0.1:18379\r\nContent-Type: application/json\r\nConnection: close\r\nContent-Length: ${payload.len()}\r\n\r\n$payload")?
+fn exchange(host:str,fd:std.os.Fd,payload:str,client:std.os.Fd,relay:bool,mut sent:bool,start:u64)->Wire needs {std.sys.Net,std.sys.Clock} fails {std.sys.IoError} {
+    std.sys.Net.send(fd,"POST /v1/chat/completions HTTP/1.1\r\nHost: $host\r\nContent-Type: application/json\r\nConnection: close\r\nContent-Length: ${payload.len()}\r\n\r\n$payload")?
     std.sys.Net.set_nonblocking(fd,true)?
     let b=std.bytes.Bytes.new()
     let d=decoder()
@@ -116,17 +116,18 @@ fn exchange(fd:std.os.Fd,payload:str,client:std.os.Fd,relay:bool,mut sent:bool,s
     }
     w
 }
-fn forward(payload:str)->Wire needs {std.sys.Net,std.sys.Clock} fails {std.sys.IoError,std.Malformed} {
-    let fd=std.sys.Net.connect(std.sys.SocketAddr.parse("127.0.0.1:18379")?,.Some(std.os.Timespec{sec:10,nsec:0}))?
+fn forward(payload:str)->Wire needs {std.sys.Net,std.sys.Clock,std.sys.Env} fails {std.sys.IoError,std.Malformed} {
+    let host=std.os.env("HD_UPSTREAM") ?? "127.0.0.1:18379"
+    let fd=std.sys.Net.connect(std.sys.SocketAddr.parse(host)?,.Some(std.os.Timespec{sec:10,nsec:0}))?
     let sent=false
-    let w=exchange(fd,payload,fd,false,mut sent,std.sys.Clock.now()) ?? unavailable()
+    let w=exchange(host,fd,payload,fd,false,mut sent,std.sys.Clock.now()) ?? unavailable()
     std.sys.Net.close(move fd)?
     w
 }
-fn forward_to(payload:str,port:str,client:std.os.Fd,mut sent:bool,start:u64)->Wire needs {std.sys.Net,std.sys.Clock} fails {std.sys.IoError,std.Malformed} {
-    let addr=std.sys.SocketAddr.parse("127.0.0.1:$port")?
+fn forward_to(payload:str,host:str,client:std.os.Fd,mut sent:bool,start:u64)->Wire needs {std.sys.Net,std.sys.Clock} fails {std.sys.IoError,std.Malformed} {
+    let addr=std.sys.SocketAddr.parse(host)?
     let fd=std.sys.Net.connect(addr,.Some(std.os.Timespec{sec:10,nsec:0}))?
-    let w=exchange(fd,payload,client,true,mut sent,start) ?? unavailable()
+    let w=exchange(host,fd,payload,client,true,mut sent,start) ?? unavailable()
     std.sys.Net.close(move fd)?
     w
 }
@@ -145,7 +146,7 @@ fn maybe_text(v:std.json.Value)->str {
     if v.as_str() is .Some(s) {return s}
     v.encode()
 }
-fn repeat40(args:Vec<str>)->str needs {std.sys.Fs,std.sys.Random,std.sys.Net,std.sys.Clock} fails {std.sys.IoError,std.os.Errno} {
+fn repeat40(args:Vec<str>)->str needs {std.sys.Fs,std.sys.Env,std.sys.Random,std.sys.Net,std.sys.Clock} fails {std.sys.IoError,std.os.Errno} {
     if args.len()<3 || args.len()>4 {return "error: repeat CSV DIR [--approved-cli-run]\n"}
     let items:Vec<Map<str,str>>=[]
     let seen:Map<str,str>=Map.new()
@@ -254,7 +255,7 @@ fn proxy(args:Vec<str>)->str needs {std.sys.Net,std.sys.Clock,std.sys.Fs,std.sys
         std.sys.Stdio.write_out("http://127.0.0.1:$port\n")?
         while true {
             let client=std.sys.Net.accept(listener)?
-            let result=serve_one(client,path,rates,"18379") ?? "error: bridge failed\n"
+            let result=serve_one(client,path,rates,std.os.env("HD_UPSTREAM") ?? "127.0.0.1:18379") ?? "error: bridge failed\n"
             std.sys.Net.close(move client)?
             std.sys.Stdio.write_out(result)?
         }

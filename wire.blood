@@ -158,7 +158,7 @@ fn relay_cases(listener:std.os.Fd,port:str,path:str)->str needs {std.sys.Net,std
     for n in 0..3 {
         let child=std.sys.spawn_stdin(cmd)?
         let client=try {std.sys.Net.accept(listener)?} catch {e=>{std.sys.PipeChild.abort(move child);fail e}}
-        let result=serve_one(client,path,.Null,port) ?? "error"
+        let result=serve_one(client,path,.Null,"127.0.0.1:$port") ?? "error"
         try {std.sys.Net.close(move client)?} catch {e=>{std.sys.PipeChild.abort(move child);fail e}}
         let reply=std.sys.PipeChild.close(move child)?
         let want=if n==2 {"truncated"} else {"streamed"}

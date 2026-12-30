@@ -1,7 +1,9 @@
 # Optional attempt records
 
 The Blood bridge serves sequential requests until interrupted. It forwards each
-POST to the loopback service on port 18379 and decodes HTTP/1.1 chunks,
+POST to a compatible service you supply. Set HD_UPSTREAM to its numeric IP
+and port (default 127.0.0.1:18379). Use only a trusted network because HTTP
+is unencrypted. WSL loopback may not reach Windows. The bridge decodes chunks,
 including extensions and trailers. Truncated frames fail. Responses are limited
 to 64 MiB on the wire and 210 seconds of inactivity. Replay never starts the
 listener. Use a fresh HD_RECORDS

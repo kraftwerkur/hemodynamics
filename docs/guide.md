@@ -242,3 +242,18 @@ seconds and 4 GiB of address space per process. Runtime limits are
 2 seconds elapsed, 1 CPU second and 256 MiB of address space per process.
 The sandbox check exercises a live loopback listener, a host-only file,
 temporary storage, an infinite loop, memory pressure and excess output.
+
+## Direct question
+
+Use ./hd ask --client ABSOLUTE_PATH --model claude-haiku-5-5 QUESTION_FILE RECORD_DIR
+to preview the question. Only a final --approved-cli-run enables one attempt.
+Choose a new private record directory. Its creation claims the attempt even
+on failure. Inspect result.json before taking further action. No automatic retries.
+The HTTP bridge is separate and requires a compatible chat completions service
+you supply. Set HD_UPSTREAM to a trusted numeric IP:port.
+
+For Windows clients under WSL, build windows/main.blood as windows/clean.exe
+using the Windows Blood toolchain. Set HD_WINDOWS_TEMP to a writable directory
+on the Windows drive. Supply both paths in /mnt/c/... form. The launcher
+applies a Windows environment allowlist and converts the client path.
+Test with ./hd ask --version ABSOLUTE_PATH. Use ./hd ask-check for fakes.
