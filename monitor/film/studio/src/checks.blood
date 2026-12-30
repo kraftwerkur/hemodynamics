@@ -1,0 +1,101 @@
+namespace monitor
+
+fn example()->str {
+ "{\"model\":\"Atlas\",\"point\":{\"id\":\"01\",\"prompt\":\"Count\",\"expected\":\"7\",\"reply\":\"7\",\"status\":\"PASS\",\"wrapped\":false,\"end\":1500,\"duration\":1500,\"output_tokens\":45,\"cost_estimate_usd\":\"0.012\",\"price_date\":\"2026-01-01\",\"price_source\":\"https://example.org/test\"}}\n"
+}
+test "the strip uses completed wall time, list estimate and exact score" {
+ let d=parse_record("${example()}END\n")
+ assert d.valid && d.closed && !d.sample
+ let m=meter(d.rows[0],1500,true,true)
+ assert m.values==["30.0","0.012","1/1","1.5s","0"]
+ assert m.state=="Done" && m.calls==1 && m.done==1
+ let before=meter(d.rows[0],1400,true,true)
+ assert before.values==["-","-","-","1.4s","-"]
+ assert before.state=="Thinking"
+}
+test "pending requests and fragments never double count" {
+ let first=example().replace("PASS","START").replace("1500","0")
+ let tail=example()
+ let prefix=first.clone();prefix.push(tail[0..tail.len()-1])
+ let d=parse_record(prefix)
+ assert d.valid && !d.closed
+ let m=meter(d.rows[0],1500,false,true)
+ assert m.calls==1 && m.done==0 && m.outputs==.None
+ let final=parse_record("${first}${tail}END\n")
+ assert final.valid && final.rows[0].points.len()==1
+ assert meter(final.rows[0],1500,true,true).values[0]=="30.0"
+ assert !parse_record("${first}END\n").valid
+}
+test "missing prices, partial totals and actual zero" {
+ let noPrice=example().replace("0.012","0").replace("https://example.org/test","")
+ let m=meter(parse_record(noPrice).rows[0],1500,true,true)
+ assert m.values[1]=="-"
+ let zero=example().replace("45","0").replace("0.012","0")
+ let z=meter(parse_record(zero).rows[0],1500,true,true)
+ assert z.values[0]=="0.0" && z.values[1]=="0.000"
+ let second=noPrice.replace("45","null").replace("01\"","02\"").replace("end\":1500","end\":3000")
+ let d=parse_record("${example()}${second}")
+ let u=meter(d.rows[0],3000,true,false)
+ assert u.cost==.None && u.outputs==.None && u.values[0]=="-" && u.values[4]=="1.5s"
+}
+test "a failure never adds a wrong answer" {
+ for status in ["ERROR","TIMEOUT","UNSCORED","JUDGED"] {
+  let d=parse_record(example().replace("PASS",status))
+  let m=meter(d.rows[0],1500,true,true)
+  assert m.values[2]=="-"
+  if status=="ERROR" || status=="TIMEOUT" {assert m.values[0]=="-" && m.values[4]=="1"}
+ }
+}
+test "wrong format and wrong content have distinct marks" {
+ let wrong=parse_record(example().replace("PASS","MISS"))
+ let wrapped=parse_record(example().replace("PASS","MISS").replace("false","true"))
+ assert kind(wrong.rows[0].points[0])==1
+ assert kind(wrapped.rows[0].points[0])==2
+ assert meter(wrapped.rows[0],1500,true,true).values[2]=="0/1"
+}
+test "empty input, closed empty array, and damaged complete lines" {
+ assert parse_record("").rows.is_empty()
+ assert parse_record("[]").closed
+ assert !parse_record("broken\n").valid
+ assert !parse_record("END\nextra\n").valid
+}
+test "hit testing, narrow and wide; one and eight lanes" {
+ let raw=""
+ for i in 0u64..8 {
+  raw.push(example().replace("Atlas","Measurement model with a very long name and a unique version ${i}"))
+  let d=parse_record(raw)
+  assert d.rows.len()==i+1
+  assert hit(d,1.5,false,1240.0,188.0)=="01"
+  assert hit(d,1.5,true,683.0,1250.0)=="01"
+  assert hit(d,1.4,true,683.0,1250.0)==""
+ }
+}
+test "all historical boundaries and selection use completed replies only" {
+ provide {std.sys.Host} {
+  let d=parse_record(std.sys.Fs.read_text("replay.json") ?? "")
+  for r in d.rows {for i in 0u64..r.points.len() {
+   let b=r.points[i]
+   assert meter(r,b.end-1,true,true).done==i
+   assert meter(r,b.end,true,true).done==i+1
+  }}
+  assert navigate(d,0.0,"",true)==""
+  assert navigate(d,200.0,"Math-10",false)=="Code-01"
+ }
+}
+test "long replies wrap without splitting UTF-8" {
+ let a="0123456789 abcdefghij 0123456789"
+ assert std.text.join(wrap(a,8),"")==a
+}
+test "token groups are counted from the right" {
+ assert grouped(0)=="0" && grouped(999)=="999"
+ assert grouped(1000)=="1,000" && grouped(19591)=="19,591"
+ assert grouped(1000001)=="1,000,001"
+}
+test "only judged explanations request a pin legend" {
+ let d=parse_record(example().replace("PASS","JUDGED"))
+ assert judged(d) && kind(d.rows[0].points[0])==5
+ for mark in ["UNSCORED","ERROR","PASS"] {
+  let other=parse_record(example().replace("PASS",mark))
+  assert !judged(other) && kind(other.rows[0].points[0])!=5
+ }
+}

@@ -1,776 +1,216 @@
 namespace monitor
+fn grouped(n:u64)->str {
+ let digits="${n}"
+ let result=""
+ for i in 0u64..digits.len() {
+  if i>0 && (digits.len()-i)%3==0 {result.push(",")}
+  result.push(digits[i..i+1])
+ }
+ result
+}
+fn judged(d:Run)->bool {
+ for r in d.rows {for b in r.points {if b.status=="JUDGED" {return true}}}
+ false
+}
+fn two(n:u64)->str {if n<10 {"0${n}"} else {"${n}"}}
+fn clock(n:u64)->str {"${two(n/60)}:${two(n%60)}"}
+fn decimal(n:u64)->str {"${n/10}.${n%10}"}
+fn color(v:u64)->u64 {if v==0 {0xffebce} else if v==1 {0xff4436} else {if v==2 {0xffac49} else {0xcabbb4}}}
+fn label(v:u64)->str {if v==0 {"Right"} else if v==1 {"Wrong"} else {if v==2 {"Format"} else if v==3 {"Failed"} else {"Unscored"}}}
+fn beat(c:u64,x:f64,y:f64,h:f64,s:f64,v:u64) needs {S} {
+ let col=color(v)
+ if v>=3 {
+  let top=y-h
+  line(c,x,y,x,top,2.0,0xc3b5a9,0.85)
+  if v==5 {dot(c,x,top,3.0,0xfff5ec,1.0)}
+  else if v==3 {
+   line(c,x-4.0,top-4.0,x+4.0,top+4.0,2.0,col,1.0)
+   line(c,x-4.0,top+4.0,x+4.0,top-4.0,2.0,col,1.0)
+  } else {
+   ink(c,col,1.0);S.width(c,1.5);S.arc(c,x,top,4.0,0.0,6.284);S.stroke(c)
+  }
+  return
+ }
+ let dy=if v==1 {h} else {-h}
+ glow(c,x,y+dy*0.55,45.0*s,0.26)
+ for j in 0u64..4 {
+  S.width(c,[15.0f64,8.0,4.5,2.35][j]*std.f64.max(s,0.65))
+  ink(c,if j<2 {0xd78758} else {col},[0.075f64,0.18,0.26,1.0][j])
+  S.move_to(c,x-39.0*s,y)
+  S.line(c,x-32.0*s,y-1.0*s)
+  S.line(c,x-26.0*s,y-5.0*s)
+  S.line(c,x-20.0*s,y)
+  if v==2 {
+   S.line(c,x-12.0*s,y);S.line(c,x-12.0*s,y+dy);S.line(c,x-4.0*s,y+dy)
+   S.line(c,x-4.0*s,y);S.line(c,x+4.0*s,y);S.line(c,x+4.0*s,y+dy)
+   S.line(c,x+12.0*s,y+dy);S.line(c,x+12.0*s,y)
+  } else {
+   S.line(c,x-14.0*s,y);S.line(c,x-7.0*s,y-dy*0.24)
+   S.line(c,x,y+dy);S.line(c,x+6.0*s,y-dy*0.46);S.line(c,x+12.0*s,y+dy*0.12)
+  }
+  S.line(c,x+17.0*s,y);S.line(c,x+23.0*s,y-4.0*s)
+  S.line(c,x+29.0*s,y-6.0*s);S.line(c,x+35.0*s,y-1.5*s);S.line(c,x+39.0*s,y);S.stroke(c)
+ }
+}
+fn trace(c:u64,r:Row,t:f64,x:f64,y:f64,w:f64,h:f64,phone:bool,active:bool) needs {S} {
+ let widthScale=if phone {0.58} else {0.84}
+ let speed=w/48.0
+ let now=x+w
+ S.save(c);S.rect(c,x,y-h*0.5,w+22.0,h);S.clip(c)
+ for n in 0u64..49 {
+  let u=now-(t-n.to_f64()-(if t>48.0 {(t.to_u64()-48).to_f64()} else {0.0}))*speed
+  let major=if t>=48.0 {(n+t.to_u64())%8==0} else {n%8==0}
+  box(c,u,y-h*0.5,1.0,h,0xf29476,if major {0.21} else {0.055})
+ }
+ for n in 1u64..8 {box(c,x,y+h*(n.to_f64()-4.0)/8.0,w,1.0,0xff8877,0.048)}
+ glow(c,now,y,100.0,if active {0.14} else {0.06})
+ for j in 0u64..3 {
+  ink(c,if j==2 {0xcc6556} else {0x861e12},[0.05f64,0.12,0.62][j])
+  S.width(c,[12.0f64,5.0,1.8][j])
+  S.move_to(c,x,y)
+  let cursor=0u64
+  for k in 0u64..481 {
+   let time=t-48.0+k.to_f64()/10.0
+   let u=x+w*k.to_f64()/480.0
+   let a=time*6.1+r.name.len().to_f64()
+   let when=std.f64.max(time*1000.0,0.0).to_u64()
+   while cursor<r.points.len() && complete(r.points[cursor],when) {cursor+=1}
+   let amp=if cursor<r.points.len() && when>=start(r.points[cursor]) {1.8} else {0.24}
+   let z=y+amp*(std.f64.sin(a)+std.f64.sin(a*2.8)*0.62+std.f64.sin(a*0.52))
+   if time<0.0 {S.move_to(c,u,z)} else {S.line(c,u,z)}
+  }
+  S.stroke(c)
+ }
+ S.save(c);S.rect(c,x,y-h*0.5,w,h);S.clip(c)
+ for k in 0u64..r.points.len() {
+  let age=t-r.points[k].end.to_f64()/1000.0
+  if r.points[k].status!="START" && age>=0.0 && age<50.0 {
+   let u=now-age*speed
+   let s=std.f64.min(widthScale,std.f64.max(0.16,r.points[k].duration.to_f64()*speed/92000.0))
+   if kind(r.points[k])<3 {box(c,u-38.0*s,y-4.4,76.0*s,8.8,0x160d0e,0.92)}
+   beat(c,u,y,std.f64.min(h*0.4166667,r.points[k].duration.to_f64()*h/19200.0),s,kind(r.points[k]))
+   if r.points[k].action is .Some(mark) {txt(c,mark,u+6.0,y+18.0,13.0,3,0xffedce,42.0)}
+  }
+ }
 
-@derive(std.Json)
-struct Point { effort:Option<str>, thinking_tokens:Option<u64>, why:str, wrapped:bool, usage:str, ask:u64, id: str, prompt: str, expected: str, reply: str, status: str, duration: u64, end: u64 }
-@derive(std.Json)
-struct Reading { passes: str, pct: str, speed: str, grade: str }
-@derive(std.Json)
-struct Group { key:str, mean:f64 }
-@derive(std.Json)
-struct Lane { uniform:bool, groups:Vec<Group>, band:str, per_time:str, per_cost:str, unit:Option<f64>, samples: Vec<Reading>, name: str, hits: u64, pct: str, speed: str, grade: str, total: u64, time: str, points: Vec<Point> }
-extern service Surface {
-    fn event() -> i32 = "hd_event"
-    fn sleep(ms:u32) = "hd_sleep"
-    fn capture(path:std.ffi.CStr) -> i32 = "hd_capture"
-    fn raw() -> i32 = "hd_raw"
-    fn clip(x:f32,y:f32,w:f32,h:f32) = "hd_clip"
-    fn open(w:i32,h:i32) -> i32 = "hd_open"
-    fn load(i:u64,path:[u8]) -> i32 = "hd_load"
-    fn blit(i:u64,x:f32,y:f32,w:f32,h:f32,clip:f32,alpha:f32) = "hd_blit"
-    fn shape(mode:i32,x:f32,y:f32,a:f32,b:f32,size:f32,col:u32,alpha:f32) = "hd_shape"
-    fn label(data:[u8],x:f32,y:f32,size:f32,sx:f32,face:i32,col:u32,alpha:f32,align:f32) -> f32 = "hd_text"
-    fn present() -> i32 = "hd_present"
-    fn close() = "hd_close"
-}
-fn art(small:bool,size:u64) -> bool needs { Surface } {
-    let prefix=if size==5 {""} else {"$size-"}
-    let shape=if small {"n"} else {"w"}
-    for i in 0u64..(size+1) {
-        let path="art/$prefix$shape$i.png"
-        if Surface.load(i,std.bytes.of_str(path))==0 {return false}
-    }
-    Surface.load(9,std.bytes.of_str("art/drop.png"))==1
-}
-fn capacity(n:u64,small:bool) -> u64 {if small && n>5 {4} else {8}}
-fn visible(n:u64,cap:u64,page:u64) -> u64 {
-    let left=n-page*cap
-    if left>cap {cap} else {left}
-}
-fn factor(size:u64) -> f32 {std.f32.min(3.5,5.0/size.to_f32())}
-// Normalize the binomial weights at the mode. Walking outwards keeps
-// intermediate weights <= 1 even for thousands of independent questions.
-fn sign_p(wins:u64,losses:u64) -> f64 {
-    let n=wins+losses
-    let edge=if wins<losses {wins} else {losses}
-    let mid=n/2
-    if edge==mid {return 1.0}
-    let total=if n%2==0 {1.0f64} else {2.0f64}
-    let mass=1.0f64
-    let tail=0.0f64
-    let k=mid
-    while k>0 {
-        mass=mass*k.to_f64()/(n-k+1).to_f64()
-        k-=1
-        total+=2.0*mass
-        if k<=edge {tail+=2.0*mass}
-    }
-    tail/total
-}
-fn clear(a:Vec<Group>,b:Vec<Group>,models:u64) -> bool {
-    let wins=0u64
-    let losses=0u64
-    for x in a {for y in b {
-        if x.key==y.key {
-            if x.mean>y.mean {wins+=1}
-            else if x.mean<y.mean {losses+=1}
-            break
-        }
-    }}
-    models>1 && wins>losses && sign_p(wins,losses)<0.05/(models.to_f64()*(models-1).to_f64()/2.0)
-}
-struct Run { verdict:str, asks:str, best:u64, priced:bool, tokens:bool, order:Vec<u64>, ids:Vec<str>, finish:u64, longest:u64, cap:u64, demo:bool, synthetic:bool }
-fn scored(l:Lane) -> u64 {
-    let total=0u64
-    for p in l.points {if p.status=="PASS" || p.status=="MISS" {total+=1}}
-    total
-}
-fn ahead(a:Lane,b:Lane) -> bool {
-    let x=scored(a)
-    let y=scored(b)
-    x>0 && (y==0 || a.hits*y>b.hits*x)
-}
-fn strict(p:Point) -> bool {p.status=="PASS" || p.status=="MISS"}
-fn same_score(a:Lane,b:Lane) -> bool {
-    if a.hits!=b.hits || scored(a)!=scored(b) || scored(a)==0 {return false}
-    for p in a.points {
-        if strict(p) {
-            let found=false
-            for q in b.points {if strict(q) && p.id==q.id {found=true;break}}
-            if !found {return false}
-        }
-    }
-    true
-}
-fn hundredths(speed:str) -> u64 {
-    let digits=std.text.replace(std.text.strip_suffix(speed,"s") ?? "",".","")
-    std.text.parse_u64(digits) ?? 0u64
-}
-fn speed_note(a:Lane,b:Lane,name:str) -> str {
-    let fast=hundredths(a.speed)
-    let slow=hundredths(b.speed)
-    if fast==0 || fast>=slow || a.points.len()!=b.points.len() {return ""}
-    let ratio=(slow*10+fast/2)/fast
-    if ratio<=10 {return ""}
-    let cases:Vec<str> =[]
-    let losses:Vec<str> =[]
-    for p in a.points {
-        let key=if p.ask==1 {p.id.clone()} else {std.text.strip_suffix(p.id," #${p.ask}") ?? p.id.clone()}
-        if !cases.contains(key) {cases.push(key.clone())}
-        let matched=false
-        for q in b.points {
-            if p.id==q.id {
-                if p.status=="ERROR" || q.status=="ERROR" {return ""}
-                matched=true
-                if p.duration>=q.duration && !losses.contains(key) {losses.push(key.clone())}
-                break
-            }
-        }
-        if !matched {return ""}
-    }
-    if cases.len()<5 || losses.len()*5>cases.len() {return ""}
-    " / $name ${ratio/10}.${ratio%10}x faster"
-}
-fn index_run(lanes:Vec<Lane>,small:bool,demo:bool,synthetic:bool) -> Run {
-    let ids:Vec<str> =[]
-    let order:Vec<u64> =[]
-    let finish=0u64
-    let longest=1u64
-    for l in lanes {
-        if l.total>finish {finish=l.total}
-        for p in l.points {
-            if !ids.contains(p.id) {ids.push(p.id.clone())}
-            if p.duration>longest {longest=p.duration}
-        }
-    }
-    for rank in 0u64..lanes.len() {
-        let best=lanes.len()
-        for i in 0u64..lanes.len() {
-            if !order.contains(i) && (best==lanes.len() || ahead(lanes[i],lanes[best])) {best=i}
-        }
-        order.push(best)
-    }
-    let verdict="One model"
-    if lanes.len()>1 {
-        let a=lanes[order[0]]
-        let b=lanes[order[1]]
-        let result=if ahead(a,b) && clear(a.groups,b.groups,lanes.len()) {"clear lead"} else {"too close to call"}
-        let first=compact(a.name,order[0]+1,9)
-        let next=compact(b.name,order[1]+1,9)
-        verdict="$first vs $next / $result"
-        if b.groups.len()==0 {verdict="Insufficient scored replies"}
-        else if !ahead(a,b) {
-            let ties=1u64
-            let matched=true
-            for i in 1u64..order.len() {
-                let other=lanes[order[i]]
-                if ahead(a,other) {break}
-                if !same_score(a,other) {matched=false}
-                ties+=1
-            }
-            if !matched {verdict="Equal rates / different questions"}
-            else if ties>2 {verdict="$ties tied on accuracy"}
-            else {
-                let ab=speed_note(a,b,first)
-                let ba=speed_note(b,a,next)
-                verdict="Tied on accuracy$ab$ba"
-            }
-        }
-    }
-    let winner=lanes.len()
-    let complete=lanes.len()>1
-    let priced=false
-    let tokens=false
-    let low=0.0f64
-    let asks="1 ask"
-    let max_ask=1u64
-    let tie=false
-    for i in 0u64..lanes.len() {
-        let l=lanes[i]
-        for p in l.points {
-            if p.usage!="In -  Out -  Est. not measured" {tokens=true}
-            if p.ask>max_ask {max_ask=p.ask}
-            if p.status=="ERROR" {complete=false}
-        }
-        if l.points.len()!=ids.len() {complete=false}
-        if l.unit is .Some(cost) {
-            priced=true
-            if winner==lanes.len() || cost<low {winner=i;low=cost;tie=false}
-            else if cost==low {tie=true}
-        } else {complete=false}
-    }
-    if max_ask>1 {
-        let equal=true
-        for l in lanes {
-            if l.points.len()!=ids.len() {equal=false}
-            if !l.uniform {equal=false}
-        }
-        asks=if equal {"$max_ask asks"} else {"Mixed asks"}
-        if !equal {complete=false}
-    }
-    if !complete || tie {winner=lanes.len()}
-    if lanes.len()<=capacity(lanes.len(),small) {
-        for i in 0u64..lanes.len() {order[i]=i}
-    }
-    Run {verdict,asks,best:winner,priced,tokens,order:move order,ids:move ids,finish,longest,cap:capacity(lanes.len(),small),demo,synthetic}
-}
-fn lookup(lanes:Vec<Lane>,id:str) -> Point {
-    for l in lanes {for p in l.points {if p.id==id {return p.clone()}}}
-    lanes[0].points[0].clone()
-}
-fn compact(s:str,idx:u64,lim:u64) -> str {
-    if std.text.grapheme_count(s)<=lim {return s.clone()}
-    let bytes=std.bytes.of_str(s)
-    let a=0u64
-    let b=bytes.len()
-    for j in 0u64..(lim-6) {a=std.text.next_grapheme(s,a)}
-    for j in 0u64..3u64 {b=std.text.prev_grapheme(s,b)}
-    let head=std.text.from_utf8_slice(bytes[0u64..a]) ?? ""
-    let tail=std.text.from_utf8_slice(bytes[b..bytes.len()]) ?? ""
-    "$idx $head\u{2026}$tail"
-}
-fn label(s:str,x:f32,y:f32,z:f32,face:i32,col:u32) needs { Surface } {
-    let _ = Surface.label(std.bytes.of_str(s),x,y,z,if face==0 {0.84} else {1.0},face,col,1.0,0.5)
-}
-fn stroke(x:f32,y:f32,a:f32,b:f32,width:f32) needs { Surface } {
-    Surface.shape(1,x,y,a,b,width,0xffefe2u32,0.94)
-}
-fn center(i:u64,t:f32,w:f32,size:u64) -> f32 {
-    let k=i.to_f32()-(size.to_f32()-1.0)*0.5
-    w*0.5+w*k*0.93/size.to_f32()*(0.32+0.68*t*t*(3.0-2.0*t))+(if w<800.0 {12.0} else {37.0})*factor(size)*std.f32.sin(6.0*t+k*0.8)*(1.0-t)
-}
-fn count(l:Lane,ms:u64) -> u64 {
-    let n=0u64
-    for p in l.points { if p.end<=ms { n+=1 } }
-    n
-}
-fn scene(run:Run,page:u64,lanes:Vec<Lane>,ms:u64,w:f32,h:f32) needs { Surface } {
-    let small=w<800.0
-    let top:f32=if small {195.0} else {116.0}
-    let end:f32=if small {840.0} else {480.0}
-    Surface.blit(0,0.0,0.0,w,h,h,1.0)
-    let size=visible(lanes.len(),run.cap,page)
-    let total=run.ids.len()
-    let slots=total.to_f32()
-    for i in 0u64..size {
-        let rank=page*run.cap+i
-        let l=lanes[run.order[rank]]
-        let n=count(l,ms)
-        let t=distance(n,total)
-        // Ripple and glints follow only recorded completions.
-        let pulse=if n==0 {0.0f32} else {std.f32.max(0.0,1.0-(ms-l.points[n-1].end).to_f32()/400.0)}
-        let y=top+t*(end-top)
-        let x=center(i,t,w,size)
-        let r=factor(size)*w*(0.012+0.039*t)
-        if n>0 {
-            Surface.blit(i+1,0.0,0.0,w,h,if n==total {h} else {y},1.0)
-            Surface.shape(3,x,y,r*(2.8+pulse),r*(2.8+pulse),0.0,0xff0801u32,0.95)
-            let depth=std.f32.min(r*0.26,if n==total {17.0} else {48.0})
-            Surface.shape(4,x,y,r*0.9,depth,0.0,0xff4124u32,1.0)
-            Surface.shape(3,x-r*0.53,y-depth*0.42,r*0.41,depth*0.38,0.0,0xffeee3u32,1.0)
-        }
-        for k in 0u64..36u64 {
-            let f=k.to_f32()
-            let phase=f*0.618+ms.to_f32()*0.000036
-            let pos=phase-std.f32.floor(phase)
-            if pos<t {
-                let xx=center(i,pos,w,size)+(0.009+0.03*pos)*w*factor(size)*std.f32.sin(f*71.0)
-                Surface.shape(2,xx,top+pos*(end-top),0.84,1.36,0.0,0xffdfc9u32,0.53)
-            }
-        }
-        let misses=0u64
-        let wrapped=0u64
-        for j in 0u64..n {
-            let p=l.points[j]
-            let pos=(j.to_f32()+0.5)/slots
-            let u=center(i,pos,w,size)
-            let v=top+pos*(end-top)
-            let amp=amplitude(p.duration,small,run.longest)*std.f32.min(1.8,factor(size))
-            let age=(ms-p.end).to_f32()
-            if age<550.0 { Surface.shape(3,u,v,90.0,90.0,0.0,0xff3911u32,1.0-age/550.0) }
-            let a=center(i,pos-0.5/slots,w,size)
-            let d=center(i,pos+0.5/slots,w,size)
-            let dy=(end-top)/(2.0*slots)
-            stroke(a,v-dy,u-1.0,v-1.5,1.1)
-            stroke(u-1.0,v-1.5,u+amp,v,1.5)
-            stroke(u+amp,v,u-amp*0.34,v+1.6,1.2)
-            stroke(u-amp*0.34,v+1.6,d,v+dy,1.1)
-            if p.status=="MISS" {
-                misses+=1
-                let shift=if dy<2.25 {(j%3).to_f32()*9.0} else {if dy<4.4 {(j%2).to_f32()*10.0} else {0.0}}
-                let mx=u-shift-(if small {8.0} else {13.0})*std.f32.min(1.0,factor(size))
-                Surface.shape(2,mx,v,if dy<4.4 {4.6} else {6.5},if dy<4.4 {4.4} else {std.f32.min(dy,7.0)},0.0,0x070004u32,1.0)
-                if p.wrapped {
-                    wrapped+=1
-                    Surface.shape(2,mx,v,3.6,3.6,0.0,0xffefcbu32,1.0)
-                    Surface.shape(2,mx,v,2.0,2.0,0.0,0x300000u32,1.0)
-                    continue
-                }
-                stroke(mx-2.7,v-2.7,mx+2.7,v+2.7,1.7)
-                stroke(mx+2.7,v-2.7,mx-2.7,v+2.7,1.7)
-            }
-        }
-        let cx=center(i,1.0,w,size)
-        let name=compact(l.name,rank+1,if size<=2 {21} else {if small {9} else {if size>6 {10} else {12}}})
-        let slot=w*0.83/size.to_f32()
-        let level=if l.points.is_empty() {"?"} else {l.points[0].effort.clone() ?? "?"}
-        let total_thinking:u64=0
-        let known=n>0
-        for j in 0..n {
-            if l.points[j].effort!=l.points[0].effort {level="mixed"}
-            if l.points[j].thinking_tokens is .Some(k) {total_thinking+=k} else {known=false}
-        }
-        let count_label=if known {"$total_thinking"} else {"?"}
-        let clock=if n==0 {0} else {l.points[n-1].end/1000}
-        let meta="$level  $count_label think  ${clock}s"
-        let _=Surface.label(std.bytes.of_str(meta),cx,end+15.0,14.0,std.f32.min(1.0,slot/std.f32.max(1.0,width(meta,14.0))),3,0xffd4c4u32,1.0,0.5)
-        let z=if std.text.grapheme_count(l.name)>9 {21.0f32} else {if small {24.0f32} else {28.0f32}}
-        let _=Surface.label(std.bytes.of_str(name),cx,end+39.0,z,std.f32.min(1.0,slot/std.f32.max(1.0,width(name,z))),3,0xffeee3u32,1.0,0.5)
-        label(l.samples[n].pct,cx,end+(if small {75.0} else {90.0}),if small {32.0} else {if size>6 {44.0} else {53.0}},0,0xffeee3u32)
-        let final=ms>=run.finish
-        let done=if run.priced && !small && final {"$n/$total ${l.band}"} else {"$n/$total"}
-        label(done,cx,end+(if small {98.0} else {115.0}),if size>6 && run.priced {14.0} else {16.0},1,0xffd4c4u32)
-        label("X ${misses-wrapped}  O $wrapped",cx,end+(if small {119.0} else {136.0}),16.0,1,0xff9c87u32)
-        if final {
-            if !run.priced || small {label(l.band,cx,end+(if small {140.0} else {157.0}),16.0,1,0xffd4c4u32)}
-            let star=if run.best==run.order[rank] {"*"} else {""}
-            label("${l.per_time}",cx,end+(if small {161.0} else {178.0}),16.0,1,0xffeee3u32)
-            if run.priced {
-                let cost=l.per_cost.clone()
-                label("$star$cost",cx,end+(if small {181.0} else {157.0}),if small && cost=="not measured" {13.0} else {16.0},1,0xffb49au32)
-            }
-        }
-    }
-}
-fn box(x:f32,y:f32,w:f32,h:f32,col:u32,alpha:f32) needs { Surface } {
-    Surface.shape(0,x,y,w,h,0.0,col,alpha)
-}
-fn width(s:str,size:f32) -> f32 needs { Surface } {
-    Surface.label(std.bytes.of_str(s),0.0,0.0,size,1.0,2,0u32,0.0,0.0)
-}
-fn row(s:str,x:f32,y:f32,size:f32,limit:f32,col:u32) needs { Surface } {
-    let len=width(s,size)
-    let _=Surface.label(std.bytes.of_str(s),x,y,size,if len>limit {limit/len} else {1.0},2,col,1.0,0.0)
-}
-fn paragraph(s:str,x:f32,y:f32,size:f32,limit:f32,col:u32) -> f32 needs { Surface } {
-    let yy=y
-    for part in std.text.split(s,"\n") {
-        let line=""
-        for word in std.text.split(part," ") {
-            let next=if line=="" {"$word"} else {"$line $word"}
-            if line!="" && width(next,size)>limit {
-                row(line,x,yy,size,limit,col)
-                yy+=size+5.0
-                line="$word"
-            } else {line=next}
-        }
-        row(line,x,yy,size,limit,col)
-        yy+=size+5.0
-    }
-    yy
-}
-fn answer(run:Run,lanes:Vec<Lane>,q:u64,w:f32,h:f32,offset:f32,reveal:f32) -> f32 needs { Surface } {
-    let small=w<800.0
-    let x:f32=if small {22.0} else {555.0}
-    let y:f32=if small {353.0} else {90.0}
-    let a=w-x-(if small {22.0} else {62.0})
-    let dx:f32=if small {300.0} else {278.0}
-    let dy:f32=if small {210.0} else {354.0}
-    let z=(if small {266.0f32} else {502.0f32})*(0.24+0.76*reveal)
-    box(0.0,0.0,w,h,0x050002u32,0.94*reveal)
-    box(0.0,h-226.0,w,226.0,0x050002u32,0.98*reveal)
-    Surface.shape(3,dx,dy,z,z,0.0,0xff1202u32,0.68)
-    box(dx-1.0,75.0,2.0,dy-75.0,0xf0250cu32,1.0)
-    if !small {
-        for k in 1u64..6u64 {
-            let r=(6.0-k.to_f32())*43.0
-            Surface.shape(2,dx,613.0,r,r*0.12,0.0,0xff3210u32,0.5)
-            Surface.shape(2,dx,613.0,r-3.0,r*0.12-1.0,0.0,0x090000u32,1.0)
-        }
-    }
-    Surface.blit(9,dx-z*0.5,dy-z*0.5,z,z,z,reveal)
-    box(x,y,a,h-y-68.0,0x090507u32,0.96)
-    for j in 0u64..96u64 {
-        let f=j.to_f32()/96.0
-        box(x,y+f*(h-y-68.0),a,(h-y-68.0)/96.0+0.5,0xff8872u32,0.065*(1.0-f)*(1.0-f))
-    }
-    box(x,y,a,2.0,0xff4530u32,1.0)
-    let p=lookup(lanes,run.ids[q])
-    let tag=if run.synthetic {"TEST DATA"} else {"ANSWER"}
-    label("$tag ${q+1}/${run.ids.len()}   /   ${compact(p.id,q+1,22)}",x+a*0.5,y+33.0,18.0,1,0xff8b75u32)
-    let bottom=h-104.0
-    Surface.clip(x,y+46.0,a,bottom-y-46.0)
-    let left=x+20.0
-    let yy=paragraph(p.prompt,left,y+70.0-offset,20.0,a-40.0,0xffeee3u32)
-    yy=paragraph("Expected    ${p.expected}",left,yy+10.0,19.0,a-40.0,0xffb49au32)
-    for rank in 0u64..run.order.len() {
-        let l=lanes[run.order[rank]]
-        let idx=l.points.len()
-        for j in 0u64..l.points.len() {if l.points[j].id==p.id {idx=j}}
-        let long=width(l.name,21.0)>115.0 || run.order.len()>5
-        if long {yy=paragraph("#${rank+1}  ${l.name}",left,yy+14.0,18.0,a-40.0,0xffb49au32)}
-        if idx==l.points.len() {
-            if !long {row(l.name,left,yy+14.0,21.0,115.0,0xffeee3u32)}
-            row("No recorded answer",left+130.0,yy+14.0,18.0,a-180.0,0xffb49au32)
-            yy+=42.0
-            continue
-        }
-        let pt=l.points[idx]
-        yy+=12.0
-        let miss=pt.status=="MISS"
-        box(x+10.0,yy-21.0,a-20.0,32.0,if miss {0x730b08u32} else {0x261517u32},0.98)
-        row(if long {"Reply"} else {l.name},left,yy+2.0,21.0,115.0,0xffeee3u32)
-        label(pt.status,x+a-76.0,yy,17.0,1,0xffb49au32)
-        let effort=pt.effort.clone() ?? "?"
-        let thought=if pt.thinking_tokens is .Some(k) {"$k"} else {"?"}
-        yy=paragraph("Effort $effort   Thinking $thought   ${pt.duration} ms",left,yy+32.0,16.0,a-40.0,0xffd4c4u32)-10.0
-        if miss {
-            row(pt.why,left,yy+32.0,17.0,a-40.0,0xffaa90u32)
-            yy+=26.0
-        }
-        let usage=pt.usage!="In -  Out -  Est. not measured"
-        if usage {
-            row(pt.usage,left,yy+32.0,17.0,a-40.0,0xffb49au32)
-            yy+=26.0
-        }
-        yy=paragraph(pt.reply,left,yy+36.0,19.0,a-40.0,0xffeee3u32)
-    }
-    Surface.clip(0.0,0.0,w,h)
-    let limit=yy+offset-bottom
-    if limit>0.0 {label("SCROLL   /   UP + DOWN",x+a*0.5,bottom+24.0,15.0,1,0xffb49au32)}
-    label("< PREV",w*0.16,h-26.0,19.0,1,0xffeee3u32)
-    label("NEXT >",w*0.5,h-26.0,19.0,1,0xffeee3u32)
-    label("CLOSE",w*0.84,h-26.0,19.0,1,0xffeee3u32)
-    if limit>0.0 {limit} else {0.0}
-}
-fn draw(run:Run,page:u64,lanes:Vec<Lane>,ms:u64,w:f32,h:f32,intro:f32,inspect:bool,q:u64,offset:f32,play:bool,reveal:f32) -> f32 needs { Surface } {
-    let small=w<800.0
-    scene(run,page,lanes,ms,w,h)
-    let limit:f32=if inspect {answer(run,lanes,q,w,h,offset,reveal)} else {0.0}
-    if !inspect && intro==0.0 {
-        let final=ms>=run.finish
-        let caption=if final {"${run.asks} / ${run.verdict}"} else {"FILL = DONE   /   PEAK = TIME"}
-        let note=if run.priced {"Est. USD / correct"} else {if run.tokens {"Cost: not measured"} else {"Tokens + cost: not measured"}}
-        label(caption,if small {300.0} else {603.0},if small {130.0} else {46.0},16.0,1,0xffeee3u32)
-        label("Accuracy: scored only   /   X wrong   O format",w*0.5,if small {153.0} else {72.0},16.0,1,0xffc5b5u32)
-        let value=if run.best<lanes.len() {"  * best value"} else {""}
-        let key=if final {"95% range / time per correct$value"} else {"Strict accuracy"}
-        if small {
-            label("$key",w*0.5,177.0,16.0,1,0xffb49au32)
-            label(note,w*0.5,77.0,16.0,1,0xe8b7aeu32)
-        } else {label(note,166.0,h-22.0,15.0,1,0xe8b7aeu32)}
-        box(30.0,h-55.0,w-60.0,1.0,0x713832u32,1.0)
-        label(if play {"PAUSE"} else {if ms>=run.finish {"REPLAY"} else {"PLAY"}},if small {w*0.15} else {385.0},h-22.0,18.0,1,0xffeee3u32)
-        let pages=(lanes.len()+run.cap-1)/run.cap
-        let legend=if pages>1 {"<  PAGE ${page+1}/$pages  >"} else {if small {"X / O"} else {key.clone()}}
-        if !small && pages>1 {label(key,640.0,96.0,15.0,1,0xffb49au32)}
-        label(legend,if small || pages>1 {w*0.5} else {735.0},h-22.0,16.0,1,0xffb49au32)
-        label("ANSWERS >",if small {w*0.84} else {1180.0},h-22.0,18.0,1,0xffeee3u32)
-    }
-    if intro>0.0 {box(0.0,0.0,w,h,0x040001u32,intro*0.95)}
-    let cx:f32=if small {300.0} else {180.0}
-    let tx=cx+(w*0.5-cx)*intro
-    let ty=51.0+(h*0.54-51.0)*intro
-    let z=39.0+intro*(if small {43.0} else {123.0})
-    if intro>0.0 {Surface.shape(3,tx,ty-z*0.4,w*0.72,z*3.0,0.0,0xff1100u32,0.45*intro)}
-    for i in 0u64..16u64 {
-        let angle=i.to_f32()*0.785398
-        let r=z*(if i<8 {0.018} else {0.047})
-        let _=Surface.label(std.bytes.of_str("HEMODYNAMICS"),tx+r*std.f32.cos(angle),ty+r*std.f32.sin(angle),z,0.72,0,0xff1100u32,0.059,0.5)
-    }
-    let _=Surface.label(std.bytes.of_str("HEMODYNAMICS"),tx,ty,z,0.72,0,0xff4933u32,1.0,0.5)
-    if intro>0.0 && run.synthetic {label("TEST DATA",w*0.5,h-48.0,18.0,1,0xffeee3u32)}
-    if intro>0.7 {
-        for j in 0u64..26u64 {
-            let f=j.to_f32()/26.0
-            Surface.clip(0.0,ty+4.0+f*z*0.56,w,z*0.56/26.0)
-            let _=Surface.label(std.bytes.of_str("HEMODYNAMICS"),tx+std.f32.sin(f*113.0)*z*f*0.053,ty+5.0,-z*0.8,-0.9,0,0xff2808u32,(intro-0.7)*(1.0-f),0.5)
-        }
-        Surface.clip(0.0,0.0,w,h)
-    }
-    if intro==0.0 && (!small || !inspect) {
-        let clock="${ms/1000}.${ms/100%10}${ms/10%10}${ms%10} s"
-        let title=if run.demo {"PRECISION 40"} else {if run.synthetic {"TEST DATA"} else {"${run.ids.len()} ASKS"}}
-        label("$title / REPLAY $clock",if small {300.0} else {1075.0},if small {103.0} else {49.0},18.0,1,0xffeee3u32)
-    }
-    limit
-}
-fn opening(ms:u64) -> f32 {
-    if ms<800 {return 1.0}
-    if ms>=1650 {return 0.0}
-    let t=(1650-ms).to_f32()/850.0
-    t*t*(3.0-2.0*t)
-}
-fn step(q:u64,back:bool,total:u64) -> u64 { (q+(if back {total-1} else {1u64}))%total }
-pub fn main() -> u8 {
-    provide { std.sys.Host, Surface } {
-        let custom=std.os.args().contains("--external")
-        let file=std.sys.Fs.read_text(if custom {"/run.json"} else {"replay.json"}) ?? ""
-        let lanes:Vec<Lane> =std.json.decode(file) ?? []
-        if lanes.len()==0 {return 3}
-        for l in lanes {
-            if l.samples.len()!=l.points.len()+1 {return 3}
-            let ids:Vec<str> =[]
-            let elapsed=0u64
-            let hits=0u64
-            for p in l.points {
-                if p.id=="" || ids.contains(p.id) || p.end<elapsed || p.end-elapsed!=p.duration {return 3}
-                ids.push(p.id.clone())
-                elapsed=p.end
-                if p.status=="PASS" {hits+=1}
-            }
-            if elapsed!=l.total || hits!=l.hits {return 3}
-            let last=l.samples[l.points.len()]
-            if last.pct!=l.pct || last.speed!=l.speed || last.grade!=l.grade || (scored(l)>0 && last.passes!="${l.hits} PASS") {return 3}
-        }
-        let args=std.os.args()
-        let small=args.contains("--phone")
-        let w:i32=if small {600} else {1280}
-        let h:i32=if small {1080} else {720}
-        if Surface.open(w,h)==0 {return 4}
-        defer Surface.close()
-        let run=index_run(lanes,small,!custom,args.contains("--test-data"))
-        let total=run.ids.len()
-        if total==0 {return 3}
-        let pages=(lanes.len()+run.cap-1)/run.cap
-        let page=if args.contains("--last-page") {pages-1} else {0u64}
-        let loaded=visible(lanes.len(),run.cap,page)
-        if !art(small,loaded) {return 5}
-        let audit=args.contains("--audit")
-        if audit {
-            try {std.sys.Stdio.write_out("${run.verdict}\n")?} catch {std.sys.IoError {..}=>{return 1}}
-        }
-        let bench=args.contains("--bench")
-        let movie=args.contains("--movie")
-        let still=args.contains("--captures")
-        let at=args.contains("--at-40")
-        let play=!at
-        let inspect=false
-        let reveal=0.0f32
-        let q=if still && run.demo {25u64} else {if total>22 {22u64} else {0u64}}
-        let offset:f32=0.0
-        let limit:f32=0.0
-        let ms=if at {40000u64} else {0u64}
-        let start=std.perf.now_ns()
-        let prev=start
-        let k=0u64
-        let intro=if at {0.0f32} else {1.0f32}
-        while true {
-            let now=std.perf.now_ns()
-            if audit {q=k/2%total;page=k/(2*total);inspect=true;intro=0.0;offset=if k%2==1 {limit} else {0.0}}
-            else if bench {ms=k*run.finish/299;intro=0.0}
-            else if movie {
-                intro=opening(k*1000/30)
-                ms=if k<50 {42000} else {if k<222 {42000+(k-50)*4000/30} else {110000}}
-                inspect=k>=222
-            } else if still {
-                intro=if k==0 {1.0} else {0.0}
-                ms=match k {0=>0,1=>64000,2=>run.finish,3=>110000,_=>40000}
-                inspect=k==3
-                play=k==1
-            } else {
-                // SDL key symbols for arrows use the scancode mask (1 << 30).
-                let ev=Surface.event()
-                if ev == -1 || (ev==27 && !inspect) {return 0}
-                let click=ev>=100000 && ev<3000000
-                let x=(ev-100000)%2000
-                let y=(ev-100000)/2000
-                let bar=click && y>=h-60
-                if ev!=0 {intro=0.0}
-                if inspect && (ev==27 || ev==13 || (bar && x>w*2/3)) {inspect=false; offset=0.0}
-                else if ev==1073741904 || ev==1073741903 || (bar && inspect) {
-                    q=step(q,ev==1073741904 || (bar && x<w/3),total)
-                    inspect=true;offset=0.0
-                } else if inspect {
-                    if ev==1073741905 {offset+=76.0;if offset>limit {offset=limit}}
-                    if ev==1073741906 {offset-=76.0;if offset<0.0 {offset=0.0}}
-                } else if pages>1 && (ev==9 || ev==1073741905 || ev==1073741906 || (bar && x>=w/3 && x<=w*2/3)) {
-                    page=step(page,ev==1073741906 || (bar && x<w/2),pages)
-                } else if ev==13 || (bar && x>w*2/3 && (small || x>1080)) {inspect=true}
-                else if ev==32 || ev==112 || (bar && x<w/3 && (small || x>332)) {
-                    if ms>=run.finish {ms=0}
-                    play=!play
-                } else if click && !bar {
-                    let top=if small {195i32} else {116i32}
-                    let span=if small {645i32} else {364i32}
-                    if y>=top && y<top+span {
-                        let slot=(y-top).to_u64()*total/span.to_u64()
-                        let pos=(slot.to_f32()+0.5)/total.to_f32()
-                        let size=visible(lanes.len(),run.cap,page)
-                        let closest=w.to_f32()
-                        q=slot
-                        for i in 0u64..size {
-                            let delta=std.f32.abs(x.to_f32()-center(i,pos,w.to_f32(),size))
-                            if delta<closest {
-                                closest=delta
-                                let l=lanes[run.order[page*run.cap+i]]
-                                if slot<l.points.len() {
-                                    for j in 0u64..total {if run.ids[j]==l.points[slot].id {q=j}}
-                                } else {q=slot}
-                            }
-                        }
-                        inspect=true
-                    }
-                }
-                if intro>0.0 {intro=opening((now-start)/1000000)}
-                else if play && !inspect {
-                    ms+=(now-start)/1000000-(prev-start)/1000000
-                    if ms>=run.finish {ms=run.finish;play=false}
-                }
-            }
-            if !inspect {reveal=0.0}
-            else if still || audit {reveal=1.0}
-            else if movie {reveal=std.f32.min(1.0,(k-222).to_f32()/10.0)}
-            else {reveal=std.f32.min(1.0,reveal+(now-prev).to_f32()/330000000.0)}
-            prev=now
-            if ms>run.finish {ms=run.finish}
-            let size=visible(lanes.len(),run.cap,page)
-            if loaded!=size {
-                if !art(small,size) {return 5}
-                loaded=size
-            }
-            limit=draw(run,page,lanes,ms,w.to_f32(),h.to_f32(),intro,inspect,q,offset,play,reveal)
-            if Surface.present()==0 {return 6}
-            if audit {if k+1==2*total*pages {return 0}} else if still {
-                let ok=match k {0=>Surface.capture(c"opening.png"),1=>Surface.capture(c"mid.png"),2=>Surface.capture(c"final.png"),3=>Surface.capture(c"answer.png"),_=>Surface.capture(c"running.png")}
-                if ok==0 {return 7}
-                if k==4 {return 0}
-            } else if movie {
-                if Surface.raw()==0 {return 8}
-                if k==299 {return 0}
-            } else if bench {
-                if k==299 {
-                    let ns=std.perf.now_ns()-start
-                    let fps=300000000000u64/ns
-                    try {std.sys.Stdio.write_out("$w x $h 300 frames $ns ns $fps fps\n")?} catch {std.sys.IoError {..}=>{return 1}}
-                    return 0
-                }
-            } else {
-                let spent=(std.perf.now_ns()-now)/1000000
-                if spent<16 {Surface.sleep((16-spent).to_u32())}
-            }
-            k+=1
-        }
-        0
-    }
-}
-test "every recorded boundary advances distance exactly once" {
-    provide { std.sys.SystemFs } {
-        let lanes:Vec<Lane> =std.json.decode(std.sys.Fs.read_text("replay.json") ?? "") ?? []
-        assert lanes.len()==5
-        let final=["100.0%","88.2%","47.1%","41.2%","100.0%"]
-        let mid=["100.0%","86.2%","44.8%","54.5%","100.0%"]
-        let done=[32u64,35u64,35u64,28u64,12u64]
-        for i in 0u64..5u64 {
-            let l=lanes[i]
-            assert count(l,0)==0
-            assert l.samples[0].pct=="-"
-            for j in 0u64..40u64 {
-                let t=l.points[j].end
-                assert count(l,t-1)==j
-                assert count(l,t)==j+1
-            }
-            assert count(l,64000)==done[i]
-            assert l.samples[count(l,64000)].pct==mid[i]
-            assert l.samples[count(l,173655)].pct==final[i]
-        }
-    }
-}
-test "question controls wrap" {
-    assert step(0,true,40)==39
-    assert step(39,false,40)==0
-    for q in 0u64..40u64 {assert step(step(q,true,40),false,40)==q}
+
+ S.restore(c)
+ let radius=if active {5.0+1.3*std.f64.sin(t*6.0)} else {3.0}
+ glow(c,now,y,24.0,0.38);dot(c,now,y,radius,0xffddd0,1.0)
+ S.restore(c)
 }
 
-fn distance(n:u64,total:u64) -> f32 { n.to_f32()/total.to_f32() }
-fn amplitude(duration:u64,small:bool,longest:u64) -> f32 {
-    1.0+std.f32.sqrt(duration.to_f32()/longest.to_f32())*(if small {8.0} else {18.0})
-}
-test "distance is linear and latency scales by square root" {
-    assert distance(0,40)==0.0 && distance(20,40)==0.5 && distance(40,40)==1.0
-    assert amplitude(4590,false,18360)==10.0
-    assert amplitude(18360,false,18360)==19.0
-    assert amplitude(18360,true,18360)==9.0
-}
 
-test "all pages cover every model exactly once" {
-    for n in 1u64..60u64 {
-        for phone in [false,true] {
-            let cap=capacity(n,phone)
-            let pages=(n+cap-1)/cap
-            let seen=0u64
-            for p in 0u64..pages {
-                let size=visible(n,cap,p)
-                assert size>=1 && size<=8
-                if phone {assert size<=5}
-                seen+=size
-            }
-            assert seen==n
-            assert step(pages-1,false,pages)==0
-        }
-    }
+fn header(c:u64,d:Run,t:f64,p:bool,paused:bool,errors:bool,live:bool) needs {S} {
+ let ms=(t*1000.0+0.5).to_u64()
+ let calls=0u64;let tokens=0u64;let done=0u64;let cost=0.0f64
+ let priced=true;let counted=true;let since=0u64;let question="-"
+ for r in d.rows {
+  let m=meter(r,ms,d.closed,errors)
+  calls+=m.calls;done+=m.done
+  if m.calls>0 && m.since>=since {since=m.since;question=m.question.clone()}
+  if m.done==0 {continue}
+  if m.cost is .Some(v) {cost+=v} else {priced=false}
+  if m.outputs is .Some(n) {tokens+=n} else {counted=false}
+ }
+ let totals=[clock(ms/1000),"${calls}",if done>0 && counted {grouped(tokens)} else {"-"},if done>0 && priced {dollars(cost)} else {"-"}]
+ let state=if paused {"PAUSED"} else if live && calls>done && !d.closed {"LIVE"} else if live && !d.closed {"WAITING"} else if d.closed && ms>=d.total {"DONE"} else {"REPLAY"}
+ let cream=0xffeedau64;let red=0xff5745u64;let soft=0xc0a9a0u64
+ let labels=["ELAPSED","CALLS","OUTPUT TOKENS","LIST $   est."]
+ let size=if p {41.0} else {49.0}
+ glow(c,146.0,-160.0,455.0,0.36)
+ txt(c,"HEMODYNAMICS",28.0,60.0,size,0,red,if p {346.0} else {420.0})
+ let chip=if p {393.0} else {469.0}
+ if d.sample {
+ box(c,chip,29.0,106.0,34.0,0xf1c7a5,1.0)
+ txt(c,"SAMPLE",chip+12.0,53.0,20.0,3,0x1a0807,84.0)
+ }
+ let chip2=if d.sample {chip} else {chip-117.0}
+ dot(c,chip2+137.0,46.0,5.0,cream,1.0)
+ txt(c,state,chip2+154.0,53.0,20.0,3,cream,102.0)
+ txt(c,"${d.title}    /    ${question}",31.0,102.0,if p {26.0} else {24.0},2,cream,if d.allowance=="" {660.0} else {355.0})
+ if d.allowance!="" {txt(c,d.allowance,415.0,102.0,19.0,2,soft,if p {278.0} else {570.0})}
+ for j in 0u64..4 {
+  let x=if p {[30.0f64,193.0,315.0,551.0][j]} else {[1050.0f64,1250.0,1410.0,1690.0][j]}
+  let y=if p {145.0} else {47.0}
+  txt(c,labels[j],x,y,if p {20.0} else {17.0},3,soft,195.0)
+  txt(c,totals[j],x-2.0,y+44.0,if p {33.0} else {38.0},1,cream,195.0)
+ }
+ if !p {
+  box(c,0.0,125.0,1920.0,1.0,red,0.37)
+  txt(c,"MODEL   /   STATE",32.0,165.0,17.0,3,soft,240.0)
+  txt(c,"Beat height = reply time, 0-8 s+",326.0,165.0,17.0,3,soft,265.0)
+  for k in 0u64..6 {
+   let u=1240.0-k.to_f64()*914.0/6.0
+   if k<5 {txt(c,if k==0 {"NOW"} else {"-${k*8}s"},u-23.0,165.0,18.0,1,if k==0 {cream} else {soft},60.0)}
+  }
+  for j in 0u64..5 {
+   let lab=["TOK/S","LIST $","SCORE","REPLY","ERRORS"][j]
+   let sub=["last reply","est.","right","elapsed",if errors {"change  +"} else {"max  +"}][j]
+   let x=[1293.0f64,1435.0,1562.0,1682.0,1801.0][j]
+   txt(c,if j==4 && !errors {"SLOWEST"} else {lab},x,151.0,17.0,3,soft,94.0)
+   txt(c,sub,x,174.0,17.0,2,if j==4 {cream} else {soft},108.0)
+  }
+ }
 }
-test "ranking uses exact accuracy, ties preserve input order" {
-    provide {std.sys.SystemFs} {
-        let lanes:Vec<Lane> =std.json.decode(std.sys.Fs.read_text("replay.json") ?? "") ?? []
-        let expanded:Vec<Lane> =[]
-        for i in 0u64..12u64 {expanded.push(lanes[i%5].clone())}
-        let r=index_run(expanded,false,false,true)
-        assert r.order.len()==12
-        assert r.order[0]==0 && r.order[1]==4 && r.order[2]==5
-        for i in 1u64..12u64 {
-            assert !ahead(expanded[r.order[i]],expanded[r.order[i-1]])
-        }
-    }
+fn lane(c:u64,r:Row,t:f64,y:f64,h:f64,p:bool,m:Meter,paused:bool,errors:bool) needs {S} {
+ let cream=0xffeedau64;let soft=0xc6afa7u64
+ let state=if paused {"Paused"} else {m.state.clone()}
+ let active=m.calls>m.done
+ let values=m.values
+ let compact=h<180.0
+ let tint=if active && !paused {cream} else {soft}
+ let width=if p {720.0} else {1920.0}
+ box(c,0.0,y,width,1.0,0xd38679,0.24)
+ if p {
+  txt(c,r.name,28.0,if compact {y+29.0} else {y+37.0},30.0,3,cream,430.0)
+  dot(c,558.0,if compact {y+20.0} else {y+27.0},5.0,tint,1.0);txt(c,state,574.0,if compact {y+29.0} else {y+36.0},25.0,2,tint,131.0)
+  trace(c,r,t,28.0,if compact {y+60.0} else {y+83.0},655.0,if compact {54.0} else {85.0},p,active)
+  for j in 0u64..5 {
+   let x=[28.0f64,190.0,335.0,475.0,592.0][j]
+   let lab=["tok/s last","list $ est.","score","reply",if errors {"errors"} else {"max s"}][j]
+   txt(c,lab,x,if compact {y+h-36.0} else {y+143.0},20.0,2,soft,145.0)
+   txt(c,values[j],x-1.0,if compact {y+h-10.0} else {y+172.0},26.0,1,cream,102.0)
+  }
+ } else {
+  let mid=y+h*0.5
+  txt(c,r.name,32.0,mid-4.0,29.0,3,cream,270.0)
+  dot(c,39.0,mid+25.0,5.0,tint,1.0)
+  txt(c,state,56.0,mid+32.0,21.0,2,tint,224.0)
+  trace(c,r,t,326.0,mid,914.0,h,p,active)
+  for j in 0u64..5 {
+   let x=[1293.0f64,1435.0,1562.0,1682.0,1801.0][j]
+   txt(c,values[j],x-3.0,mid+12.0,if j==0 {36.0} else if j==4 {29.0} else {32.0},1,if j==0 {cream} else if j==4 {soft} else {cream},if j==0 {127.0} else {106.0})
+  }
+ }
 }
-test "version suffix survives shortened label" {
-    assert compact("A very long multilingual display name v01",1,10).ends_with("v01")
-    assert compact("A very long multilingual display name v02",2,10).ends_with("v02")
-    assert distance(7,14)==0.5
-    assert step(12,false,13)==0
-}
+fn footer(c:u64,t:f64,p:bool,paused:bool,total:f64,hasJudged:bool) needs {S} {
+ let cream=0xffeedau64;let soft=0xcab2a6u64;let red=0xdfa489u64
+ let y=if p {1367.0} else {1020.0}
+ let width=if p {720.0} else {1920.0}
+ let end=if p {687.0} else {665.0}
+ box(c,0.0,y-47.0,width,1.0,red,0.46)
+ if paused {
+  ink(c,cream,1.0);S.move_to(c,34.0,y-13.0);S.line(c,55.0,y);S.line(c,34.0,y+13.0);S.fill(c)
+ } else {
+  for x in [34.0f64,47.0] {box(c,x,y-12.0,6.0,24.0,cream,1.0)}
+ }
+ txt(c,clock(t.to_u64()),77.0,y+8.0,23.0,1,cream,86.0)
+ if p {txt(c,"Beat height = reply time, 0-8 s+     tok/s = output / reply seconds",30.0,1420.0,23.0,2,soft,668.0)}
+ let u=173.0+(end-173.0)*t/std.f64.max(0.001,total)
+ line(c,173.0,y,end,y,4.0,soft,0.24);line(c,173.0,y,u,y,4.0,red,1.0);glow(c,u,y,25.0,0.4);dot(c,u,y,7.0,cream,1.0)
+ if !p {
 
-test "paired lead and missing groups" {
-    provide {std.sys.SystemFs} {
-        let lanes:Vec<Lane> =std.json.decode(std.sys.Fs.read_text("replay.json") ?? "") ?? []
-        let run=index_run(lanes,false,true,false)
-        assert run.verdict=="Tied on accuracy / Haiku 2.3x faster"
-        assert index_run(lanes,true,true,false).verdict==run.verdict
-        assert run.best==5 && !run.priced
-        assert !clear(lanes[0].groups,lanes[1].groups,5)
-        assert clear(lanes[0].groups,lanes[2].groups,5)
-        assert clear(lanes[0].groups,lanes[3].groups,5)
-        assert lanes[0].band=="89-100%"
-        assert clear(lanes[0].groups,lanes[3].groups,2)
-        assert !clear(lanes[0].groups,lanes[4].groups,5)
-        let none:Vec<Group> =[]
-        assert !clear(lanes[0].groups,none,2)
-        let one:Vec<Lane> =[lanes[0].clone()]
-        assert index_run(one,true,false,true).verdict=="One model"
-        let more:Vec<Lane> =[]
-        for i in 0u64..8u64 {
-            more.push(lanes[(i+2)%5].clone())
-            if i>=5 {
-                let sorted=index_run(more,true,false,true)
-                assert more[sorted.order[0]].hits==34
-                for j in 1u64..more.len() {
-                    assert !ahead(more[sorted.order[j]],more[sorted.order[j-1]])
-                }
-            }
-        }
-    }
-}
-
-test "finish separates ties, close scores and clear leads" {
-    provide {std.sys.SystemFs} {
-        let lanes:Vec<Lane> =std.json.decode(std.sys.Fs.read_text("replay.json") ?? "") ?? []
-        let near:Vec<Lane> =[lanes[0].clone(),lanes[1].clone()]
-        let far:Vec<Lane> =[lanes[0].clone(),lanes[3].clone()]
-        let three:Vec<Lane> =[lanes[4].clone(),lanes[0].clone(),lanes[0].clone()]
-        let pair:Vec<Lane> =[lanes[4].clone(),lanes[0].clone()]
-        assert index_run(near,false,false,true).verdict.contains("too close to call")
-        assert index_run(far,false,false,true).verdict.contains("clear lead")
-        assert index_run(three,true,false,true).verdict=="3 tied on accuracy"
-        assert index_run(pair,true,false,true).verdict=="Tied on accuracy / Haiku 2.3x faster"
-        assert speed_note(lanes[0],lanes[0],"TEST DATA")==""
-        assert speed_note(lanes[1],lanes[0],"TEST DATA")==""
-    }
-}
-
-test "two sided binomial tails and all equal questions" {
-    assert sign_p(0,0)==1.0
-    assert sign_p(4,0)==0.125
-    assert std.f64.abs(sign_p(18,0)-0.00000762939453125)<0.000000000001
-    assert std.f64.abs(sign_p(8,1)-0.0390625)<0.000000000001
-    assert std.f64.abs(sign_p(1,8)-sign_p(8,1))<0.000000000001
-    assert sign_p(501,500)==1.0
+  txt(c,clock(total.to_u64()),690.0,y+8.0,23.0,1,soft,99.0)
+  for j in 0u64..3 {
+   let x=if hasJudged {815.0+j.to_f64()*132.0} else {846.0+j.to_f64()*148.0}
+   beat(c,x,y,17.0,0.68,j);txt(c,label(j),x+37.0,y+7.0,20.0,2,color(j),98.0)
+  }
+  if hasJudged {
+   beat(c,1211.0,y+6.0,18.0,1.0,5)
+   txt(c,"Judged",1227.0,y+7.0,20.0,2,cream,88.0)
+  }
+  txt(c,"Select a beat to inspect replies",1330.0,y-4.0,21.0,3,cream,487.0)
+  txt(c,"tok/s = output tokens / last reply wall time",1330.0,y+24.0,19.0,2,soft,550.0)
+ }
 }

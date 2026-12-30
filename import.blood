@@ -241,7 +241,7 @@ fn check_export(raw:str,fixture:str)->str fails {std.json.Bad} {
     if hash_text(raw)!="baa3231fbf5b743dbfa92cc68f673d0f0892882f265d34ea1db6f44a7e659d01" {return "error: wrong export\n"}
     let s=imported(raw,.Null,true)
     if s.starts_with("error:") {return s}
-    let actual:Vec<Track>=std.json.decode(s)?
+    let actual:Vec<Track>=std.json.decode(archived_display(s)?)?
     let expected:Vec<Track>=std.json.decode(fixture)?
     if actual.len()!=5 || expected.len()!=5 {return "error: lane count\n"}
     for i in 0..5 {

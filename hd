@@ -1,14 +1,16 @@
 #!/bin/bash
 set -eu
 base=$(cd "$(dirname "$0")" && pwd)
-if [[ ${1:-} == --replay ]]; then
+if [[ ${1:-} == --replay || ${1:-} == --follow ]]; then
     export HD_INPUT
     HD_INPUT=$(realpath -e -- "$2")
     [[ -f $HD_INPUT ]] || exit 2
+    mode=$1
     shift 2
     set -- --monitor --external "$@"
+    if [[ $mode == --follow ]]; then set -- --monitor --follow "$@"; fi
 fi
-if [[ $# -gt 0 && $1 != --phone && $1 != --at-40 && $1 != --monitor && $1 != --bench && $1 != --captures && $1 != --movie && $1 != --audit && $1 != --build ]]; then
+if [[ $# -gt 0 && $1 != --sample && $1 != --smoke && $1 != --phone && $1 != --at-40 && $1 != --monitor && $1 != --bench && $1 != --captures && $1 != --movie && $1 != --audit && $1 != --build ]]; then
     exec "$base/evalbench" "$@"
 fi
 cd "$base/monitor"

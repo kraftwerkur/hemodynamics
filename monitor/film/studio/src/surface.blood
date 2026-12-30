@@ -1,0 +1,81 @@
+namespace monitor
+@repr(C)
+struct Bounds {x:f64,y:f64,w:f64,h:f64,advance:f64,dy:f64}
+@repr(C)
+struct Event {kind:u32,stamp:u32,id:u32,which:u32,detail:i32,x:i32,y:i32,pad:i32,a:u64,b:u64,d:u64}
+// Linux x86-64. Native handles are opaque. SDL wraps Cairo pixels for presentation.
+extern service S {
+ fn ticks()->u32="SDL_GetTicks"
+ fn env(k:std.ffi.CStr,v:std.ffi.CStr,overwrite:i32)->i32="SDL_setenv"
+ fn init(flags:u32)->i32="SDL_Init"
+ fn window(title:std.ffi.CStr,x:i32,y:i32,w:i32,h:i32,flags:u32)->u64="SDL_CreateWindow"
+ fn dimensions(win:u64,mut w:i32,mut h:i32)="SDL_GetWindowSize"
+ fn screen(win:u64)->u64="SDL_GetWindowSurface"
+ fn wrap(data:u64,w:i32,h:i32,bpp:i32,stride:i32,fmt:u32)->u64="SDL_CreateRGBSurfaceWithFormatFrom"
+ fn copy(src:u64,a:u64,dst:u64,b:u64)->i32="SDL_UpperBlitScaled"
+ fn present(win:u64)->i32="SDL_UpdateWindowSurface"
+ fn free(img:u64)="SDL_FreeSurface"
+ fn close(win:u64)="SDL_DestroyWindow"
+ fn quit()="SDL_Quit"
+ fn poll(mut e:Event)->i32="SDL_PollEvent"
+ fn sleep(ms:u32)="SDL_Delay"
+ fn image(fmt:i32,w:i32,h:i32)->u64="cairo_image_surface_create"
+ fn pixels(img:u64)->u64="cairo_image_surface_get_data"
+ fn create(img:u64)->u64="cairo_create"
+ fn flush(img:u64)="cairo_surface_flush"
+ fn destroy(c:u64)="cairo_destroy"
+ fn release(img:u64)="cairo_surface_destroy"
+ fn png(img:u64,name:std.ffi.CStr)->i32="cairo_surface_write_to_png"
+ fn write(fd:i32,p:u64,n:u64)->i64="write"
+ fn rgba(c:u64,r:f64,g:f64,b:f64,a:f64)="cairo_set_source_rgba"
+ fn rect(c:u64,x:f64,y:f64,w:f64,h:f64)="cairo_rectangle"
+ fn arc(c:u64,x:f64,y:f64,r:f64,a:f64,b:f64)="cairo_arc"
+ fn fill(c:u64)="cairo_fill"
+ fn stroke(c:u64)="cairo_stroke"
+ fn move_to(c:u64,x:f64,y:f64)="cairo_move_to"
+ fn line(c:u64,x:f64,y:f64)="cairo_line_to"
+ fn width(c:u64,w:f64)="cairo_set_line_width"
+ fn cap(c:u64,t:i32)="cairo_set_line_cap"
+ fn join(c:u64,t:i32)="cairo_set_line_join"
+ fn save(c:u64)="cairo_save"
+ fn restore(c:u64)="cairo_restore"
+ fn clip(c:u64)="cairo_clip"
+ fn scale(c:u64,x:f64,y:f64)="cairo_scale"
+ fn font(c:u64,name:std.ffi.CStr,slant:i32,bold:i32)="cairo_select_font_face"
+ fn size(c:u64,z:f64)="cairo_set_font_size"
+ fn measure(c:u64,@ptr t:[u8],mut b:Bounds)="cairo_text_extents"
+ fn show(c:u64,@ptr t:[u8])="cairo_show_text"
+ fn radial(x:f64,y:f64,r:f64,u:f64,v:f64,r2:f64)->u64="cairo_pattern_create_radial"
+ fn stop(p:u64,t:f64,r:f64,g:f64,b:f64,a:f64)="cairo_pattern_add_color_stop_rgba"
+ fn source(c:u64,p:u64)="cairo_set_source"
+ fn drop(p:u64)="cairo_pattern_destroy"
+}
+fn ink(c:u64,col:u64,a:f64) needs {S} {
+ S.rgba(c,(col/65536).to_f64()/255.0,(col/256%256).to_f64()/255.0,(col%256).to_f64()/255.0,a)
+}
+fn box(c:u64,x:f64,y:f64,w:f64,h:f64,col:u64,a:f64) needs {S} {
+ ink(c,col,a);S.rect(c,x,y,w,h);S.fill(c)
+}
+fn dot(c:u64,x:f64,y:f64,r:f64,col:u64,a:f64) needs {S} {
+ ink(c,col,a);S.arc(c,x,y,r,0.0,6.284);S.fill(c)
+}
+fn glow(c:u64,x:f64,y:f64,r:f64,a:f64) needs {S} {
+ let p=S.radial(x,y,0.0,x,y,r)
+ S.stop(p,0.0,1.0,0.105,0.045,a)
+ S.stop(p,0.32,0.87,0.028,0.01,a*0.38)
+ S.stop(p,1.0,0.55,0.0,0.0,0.0)
+ S.source(c,p);S.arc(c,x,y,r,0.0,6.284);S.fill(c);S.drop(p)
+}
+fn line(c:u64,x:f64,y:f64,u:f64,v:f64,z:f64,col:u64,a:f64) needs {S} {
+ ink(c,col,a);S.width(c,z);S.move_to(c,x,y);S.line(c,u,v);S.stroke(c)
+}
+fn txt(c:u64,t:str,x:f64,y:f64,z:f64,face:u64,col:u64,limit:f64) needs {S} {
+ let data=t.clone();data.push("\0")
+ let bytes=std.bytes.of_str(data)
+ let name=if face==0 {c"Liberation Serif"} else if face==1 {c"Liberation Mono"} else {c"Liberation Sans"}
+ S.font(c,name,0,if face==3 {1} else {0});S.size(c,z)
+ let b=Bounds{x:0.0,y:0.0,w:0.0,h:0.0,advance:0.0,dy:0.0}
+ S.measure(c,bytes,mut b)
+ let sx=if b.advance>limit {limit/b.advance} else {1.0}
+ S.save(c);S.scale(c,sx,1.0);ink(c,col,1.0);S.move_to(c,x/sx,y);S.show(c,bytes);S.restore(c)
+}

@@ -8,5 +8,4 @@
 *.obj
 /evalbench
 
-__pycache__/
 observations.jsonl

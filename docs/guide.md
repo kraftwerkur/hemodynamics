@@ -14,113 +14,58 @@ name or the optional model_version column. Each combination of model, case and
 positive ask number must be unique. The optional ask column defaults to 1.
 Reserve the suffix " #N" for repeats. Keep case IDs, prompts and references consistent across models.
 Rows are in completion order within a model. The replay uses the union of
-recorded case IDs. A missing reply shows as "No recorded answer" and never
+recorded case IDs. A missing reply shows as a dash and never
 counts as a failure. Questions missing from every row cannot be inferred.
 
-Up to eight models fit on desktop. The narrow layout uses four per page
-above five models. Tab, Up/Down, the wheel or the arrows around the page
-number change pages. All paged runs start with the best final
-exact accuracy. Ties keep input order. Shortened labels keep the version
-suffix and a number matching the full name in the scrollable answer list.
+## Command center
 
-## Read the Precision 40 race
+Each row shows the same 48 seconds. Beat height is linear in wall time,
+capped at eight seconds. Open a beat for the full time. A cream spike means
+right, a downward red spike means wrong and two amber steps mean a format
+miss. A white pin marks a judged explanation. The wide legend shows Judged
+when the recording contains one. A grey cross marks a failed call and
+a hollow circle marks an unscored reply. Only PASS and MISS
+enter the score. Errors include misses, failed calls and timeouts. The small
+oscillation between beats shows activity. It does not measure token flow.
 
-- Each completion fills another 1/40 of a vessel. All five clocks start together.
-  The clocks add each model's request times, including CLI startup but excluding
-  judging and the bridge. Original requests could overlap.
-- Every peak represents one reply. Its amplitude above the baseline grows with
-  the square root of response time relative to 18.36 seconds, the longest reply.
-  An X marks a wrong answer. A ring marks a right answer in the wrong format.
-  Both remain strict misses.
-- Accuracy uses completed exact checks only (34 per model at the finish).
-  A dash means none yet. Six explanations count toward distance but never
-  toward exact accuracy. The answer panel identifies judged and unscored rows.
-  Tokens and cost were not measured. See the [recording format](recording.md).
+The header identifies the most recently started question. Calls include
+pending requests. Output and list-value totals cover completed calls only.
+A missing measurement makes that total unknown. The per-row rate is the
+last completed output token count divided by the full request duration in
+seconds. Neither CLI supplies timed token counts to this recorder. The URL
+adapter requests buffered replies. Input includes client instructions and
+is unsuitable for comparing clients. A dated list estimate is a reference
+value, never a subscription charge. The simulation alone uses fictional prices.
 
-Press P or Space to pause, resume or replay. Click a peak or press Enter to
-inspect a question across all five models. Left and Right step through questions.
-Scroll or use Up and Down for long replies. Escape closes the answer, then the
-window. The bottom controls work with the mouse.
-
-## Reading the finish
-
-[Desktop finish](final.png) | [Phone finish](final-phone.png)
-
-Equal pass counts on identical scored question and ask IDs mean **Tied on
-accuracy**. With three or more joint leaders the screen gives their count.
-Equal rates on different sets are labelled separately. Only unequal scores
-can produce **too close to call** or **clear lead**.
-
-For two tied leaders, the speed comparison uses all completed replies,
-including explanations, and requires identical sets of asks with no errors.
-The lower median must also win every ask on at least 80% of distinct
-questions, with at least five questions compared. Divide the slower displayed
-median by the faster one and round to one decimal. Skip a ratio that rounds
-to 1.0 or has a zero denominator. This describes the recorded run only.
-
-Haiku and Astra both passed 34 of 34. Haiku was faster on 33 of the 34 strict questions and 38 of all 40.
-Their medians were 1.68 and 3.87 seconds, respectively, giving 2.3x.
-
-The large percentage is still strict passes divided by completed scored asks.
-The smaller range weights questions equally, so its centre can differ from the
-headline if repeat counts differ. A single ask gives information about question
-mix only. The range describes variation across questions, assuming independent
-questions. With fractional scores from repeated asks it is an approximation.
-
-**Method.** Average strict results within each question, then give each
-question equal weight in a 95% Wilson interval, using the number of distinct
-scored questions as n and rounding the endpoints outward to whole percentages.
-For the two highest strict scores, compare mean results on shared questions,
-ignore ties and report a clear lead only if the strict leader wins more
-questions and the exact two-sided sign test gives p below
-0.05 divided by the number of model pairs, m(m-1)/2 for m models.
-
-Time and estimated USD per correct divide all strict attempt seconds and
-list-price estimates, including misses, by strict passes. Zero passes leaves
-the ratios undefined. The star identifies the unique lowest unrounded cost
-per correct only when every model has the same completed asks, no errors,
-at least one pass and complete strict pricing. Open explanations are excluded.
-See [recording and format rules](recording.md). Regenerate older imported
-JSON from CSV for this version.
+Press Space or P to pause, resume or replay. Drag the bottom timeline.
+Click a beat or press Enter to inspect. Left and Right change questions,
+the wheel or Up and Down scroll, and Escape closes the panel or the window.
+Select the errors column to switch to slowest reply. Add `--phone` for the
+narrow layout. Use `--at-40` to pause at 40 seconds.
 
 ## Install and run
 
-Use Linux x86-64 with X11 or WSLg on display :0, bubblewrap, taskset,
-SDL2 and Cairo development files, Liberation Serif, Sans and Mono, and the
-offline Bloodshot 0.1.1 bundle. Set BLOODSHOT to its root (blood, work and deps),
-LLVM_ROOT to the LLVM prefix containing bin/clang and put the Blood
-0.0.21 compiler (`blood`) on PATH. For the window toolchain see [build pins](../monitor/version.txt).
-
-    blood test && blood build -o evalbench
-    ./hd --build
-    ./hd
-
-Use ./hd --phone for a 600x1080 desktop window or ./hd --at-40 to start paused
-at 40 seconds. On Debian and Ubuntu, hd may already mean hexdump. Use ./hd
-from this directory to avoid a collision.
-
-Blood 0.0.23 controls replay, layout, animation and interaction. A small C
-binding exposes SDL2 events and Cairo drawing primitives. The original glass,
-room, reflections and drop are pre-rendered PNG layers. Blood clips the liquid
-layers to completed distance and draws live pulses, glints, misses and labels.
-The evaluator stays on Blood 0.0.21. C++ is used only to generate the artwork and is not part of the app.
-
-To rebuild every layout and the drop, run `tools/rebuild-art` with a C++17 compiler, pkg-config, Cairo and ImageMagick 7.
+Follow the [clean build instructions](../README.md#build-from-a-clean-checkout).
+Use `./hd` to open Precision 40 or `./hd --sample --phone` for a simulation.
+Precision 40 uses cumulative client times per model, not an absolute timeline.
+The bundled nine code-reading questions have summaries in place of source.
+The original CSV check verifies the entire export digest before applying
+the same display summaries.
 
 ## Window checks
 
-    (cd monitor && ./sandbox blood check && ./sandbox blood test)
-    ./hd --audit && ./hd --phone --audit
-    ./hd --bench && ./hd --phone --bench
+    ./hd --audit
+    ./hd --bench
     ./hd layouts
+    ./hd --sample --captures
+    ./hd --sample --captures --inspect
+    ./hd --sample --phone --captures
 
-The audit renders each question at both scroll limits. The benchmark measures
-300 unpaced window updates from Blood, excluding startup. Normal playback is
-paced. These are application rates, not display refresh rates.
-Run ./hd --captures to write PNGs under monitor/film/studio. The silent demo
-cuts from a 4x replay starting at 42 seconds to question 23 at 110 seconds.
+The audit writes the exact final strip values. The benchmark renders 60
+unpaced frames. Captures overwrite station.png, inspect.png or phone.png
+under monitor/film/studio. The movie option writes 240 raw desktop frames.
 
-    ./hd --movie | ffmpeg -f rawvideo -pix_fmt bgra -s 1280x720 -framerate 30 -i - -an -c:v libx264 -pix_fmt yuv420p demo.mp4
+    ./hd --sample --movie | ffmpeg -f rawvideo -pix_fmt bgra -s 1920x1080 -framerate 24 -i - -an -c:v libx264 -pix_fmt yuv420p demo.mp4
 
 ## Offline scoring
 
@@ -187,13 +132,8 @@ Build from the project root and use the original CSV export for the replay compa
 
 The proof compares the four scoring fields against separate Blood arithmetic
 on the examples, on a changed answer and latency, and on 20,000 synthetic
-rows. It checks the mixed verdict and an encode/decode round trip. The original
-process timings in [measurements](measurements.txt) are historical. The new
-proof does not launch the previous evaluator.
-
-The CSV check verifies the original digest and compares all point data and
-running statistics with the bundled replay. The window tests exercise 1 through 8
-and 12 lanes on desktop and phone, including repeated-case verdicts.
+rows. It checks the mixed verdict and an encode/decode round trip.
+The window checks cover one through eight models on desktop and phone.
 
 Ladder previews a JSON schedule offline. Each session needs a unique ID,
 model, prompt and arm (job or puzzle). Set positive integer limits as in
@@ -208,7 +148,7 @@ validation. The preview never dispatches a schedule.
 
 The same effort word does not guarantee the same amount of thinking across
 providers. Read the score alongside elapsed time and reported thinking tokens.
-Unknown, ? or null means unreported, never zero. Supply `effort` and
+A dash or null means the measurement was unavailable. Supply `effort` and
 `thinking_tokens` on imported trials, answers and CSV rows when available.
 
 For all six connection checks use `--effort high`, the same input and a

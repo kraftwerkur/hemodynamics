@@ -1,0 +1,13 @@
+namespace evalbench
+fn archived_display(raw:str)->str fails {std.json.Bad} {
+ let rows:Vec<Track>=std.json.decode(raw)?
+ let topics=["Sum squares with a remainder condition","Repeated references to one nested list","A reverse string slice with stride three","Late binding of a loop variable","Floor division and remainder of a negative number","Pair consecutive values from one iterator","Replace at most two non-overlapping substrings","Dictionary order after deletion and reinsertion","Equality across Boolean, integer and decimal values"]
+ for i in 0..rows.len() {
+  for j in 0..9 {
+   let b=rows[i].points[j]
+   if !b.id.starts_with("Code-") {return "error: order"}
+   rows[i].points[j].prompt="Summary of archived question: ${topics[j]}. Source omitted."
+  }
+ }
+ std.json.encode(rows)
+}

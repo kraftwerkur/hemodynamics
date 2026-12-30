@@ -1,0 +1,35 @@
+namespace evalbench
+
+// The viewer consumes a separate append-only timeline. Absolute times are
+// relative to the run, durations include the complete client request.
+@derive(std.Json)
+struct ScreenPoint {
+ id:str, prompt:str, expected:str, reply:str, status:str, wrapped:bool,
+ duration:u64, end:u64, output_tokens:Option<u64>, cost_estimate_usd:Option<str>,
+ price_date:Option<str>, price_source:Option<str>, effort:Option<str>, thinking_tokens:Option<u64>
+}
+fn screen_event(model:str,id:str,prompt:str,ref:str,status:str,reply:str,begin:u64,end:u64,obs:std.json.Value)->str {
+ let cost=field(obs,"cost_estimate_usd").as_f64()
+ let b=ScreenPoint{id:id.clone(),prompt:prompt.clone(),expected:ref.clone(),reply:reply.clone(),status:status.clone(),
+ wrapped:status=="MISS" && reason(reply,ref).starts_with("Right"),duration:end-begin,end:end,
+ output_tokens:field(obs,"output_tokens").as_u64(),cost_estimate_usd:if cost is .Some(x) {.Some("$x")} else {.None},
+ price_date:field(obs,"price_date").as_str(),price_source:field(obs,"price_source").as_str(),
+ effort:field(obs,"effort").as_str(),thinking_tokens:field(obs,"thinking_tokens").as_u64()}
+ "{\"model\":${std.json.encode(model)},\"point\":${std.json.encode(b)}}"
+}
+fn fake_screen(path:str)->str needs {std.sys.Fs,std.sys.Clock} fails {std.sys.IoError} {
+ std.sys.Fs.create_dir_mode(path,448)?
+ let file="$path/screen.jsonl"
+ append_line(file,"{\"model\":\"Stand-in A\",\"job\":\"Offline check\",\"sample\":true}")?
+ append_line(file,"{\"model\":\"Stand-in B\"}")?
+ let usage=parse("{\"output_tokens\":45,\"cost_estimate_usd\":0.012,\"price_date\":\"2026-01-01\",\"price_source\":\"https://example.org/fixture\"}")
+ for name in ["Stand-in A","Stand-in B"] {
+  append_line(file,screen_event(name,"Addition","Two plus two?","4","START","",0,0,.Null))?
+ }
+ std.sys.Clock.sleep(std.time.Duration{ns:1500000000})
+ append_line(file,screen_event("Stand-in A","Addition","Two plus two?","4","PASS","4",0,1500,usage))?
+ std.sys.Clock.sleep(std.time.Duration{ns:500000000})
+ append_line(file,screen_event("Stand-in B","Addition","Two plus two?","4","ERROR","",0,2000,.Null))?
+ append_line(file,"END")?
+ "Stand-in recording saved.\n"
+}

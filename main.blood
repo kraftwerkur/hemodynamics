@@ -138,6 +138,7 @@ pub fn main() -> u8 {
         else if args.len()==1 && args[0]=="sandbox-check" {check_jail() ?? "error: sandbox check\n"}
         else if args.len()>0 && args[0]=="sandbox" {sandbox(args) ?? "error: sandbox failure\n"}
         else if args.len()>0 && args[0]=="proxy" {proxy(args) ?? "error: proxy failed\n"}
+        else if args.len()==2 && args[0]=="screen-fixture" {fake_screen(args[1]) ?? "error: new directory required\n"}
         else if args.len()>0 && args[0]=="layouts" {layouts(args) ?? "error: window test failed\n"}
         else if args.len()>0 && args[0]=="repeat" {repeat40(args) ?? "error: repeat failed\n"}
         else {dispatch(args) ?? "error: missing file or invalid JSON\n"}

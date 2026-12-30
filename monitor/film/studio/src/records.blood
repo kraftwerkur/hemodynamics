@@ -1,0 +1,153 @@
+namespace monitor
+@derive(std.Json)
+struct Point {
+ id:str,prompt:str,expected:str,reply:str,status:str,wrapped:bool,duration:u64,end:u64,
+ output_tokens:Option<u64>,cost_estimate_usd:Option<str>,price_date:Option<str>,price_source:Option<str>,
+ action:Option<str>,effort:Option<str>,thinking_tokens:Option<u64>
+}
+@derive(std.Json)
+struct Row {name:str,points:Vec<Point>}
+struct Run {rows:Vec<Row>,total:u64,closed:bool,sample:bool,title:str,allowance:str,valid:bool}
+@derive(std.Json)
+struct Entry {sample:Option<bool>,model:str,point:Option<Point>,job:Option<str>,allowance:Option<str>}
+fn blank()->Run {Run{rows:[],total:0,closed:false,sample:false,title:"Run",allowance:"",valid:true}}
+fn kind(b:Point)->u64 {
+ if b.status=="PASS" {0} else if b.status=="MISS" {if b.wrapped {2} else {1}}
+ else if b.status=="ERROR" || b.status=="TIMEOUT" {3} else if b.status=="JUDGED" {5} else {4}
+}
+fn start(b:Point)->u64 {if b.duration>b.end {0} else {b.end-b.duration}}
+fn complete(b:Point,ms:u64)->bool {b.status!="START" && b.end<=ms}
+fn parse_record(raw:str)->Run {
+ let d=blank();let bad=blank();bad.valid=false
+ if raw.trim().starts_with("[") {
+  let rows:Option<Vec<Row>>=try { .Some(std.json.decode(raw)?) } catch {_=>{.None}}
+  if rows is .Some(ls) {d.rows=ls.clone()} else {return bad}
+  d.closed=true
+ } else {
+  let lines=raw.split("\n")
+  for i in 0u64..lines.len()-1 {
+   let text=lines[i].trim()
+   if text=="" {continue}
+   if d.closed {return bad}
+   if text=="END" {d.closed=true;continue}
+   let e:Entry=std.json.decode(text) ?? Entry{sample:.None,model:"",point:.None,job:.None,allowance:.None}
+   if e.model=="" {return bad}
+   if e.sample ?? false {d.sample=true}
+   if e.job is .Some(job) {d.title=job.clone()}
+   if e.allowance is .Some(a) {d.allowance=a.clone()}
+   let idx=d.rows.len()
+   for j in 0u64..d.rows.len() {if d.rows[j].name==e.model {idx=j}}
+   if idx==d.rows.len() {d.rows.push(Row{name:e.model.clone(),points:[]})}
+   if e.point is .Some(b) {
+    let n=d.rows[idx].points.len()
+    if n>0 && d.rows[idx].points[n-1].status=="START" {
+     let prev=d.rows[idx].points[n-1]
+     if prev.id!=b.id || start(b)!=prev.end {return bad}
+     d.rows[idx].points[n-1]=b.clone()
+    } else {d.rows[idx].points.push(b.clone())}
+   }
+  }
+ }
+ for r in d.rows {
+  let last=0u64
+  let seen:Map<str,bool>=Map.new()
+  for b in r.points {
+   if !d.sample && (b.price_source ?? "")=="fixture" {return bad}
+   if b.id=="" || seen.contains(b.id) {return bad}
+   seen.insert(b.id.clone(),true)
+   if b.status=="START" && b.duration!=0 {return bad}
+   let statuses:Vec<str>=["START","PASS","MISS","ERROR","TIMEOUT","UNSCORED","JUDGED"];if !statuses.contains(b.status) {return bad}
+   if b.duration>b.end || b.end<last || (d.closed && b.status=="START") {return bad}
+   if b.end>d.total {d.total=b.end}
+   last=b.end
+  }
+ }
+ d
+}
+@derive(std.Json)
+struct Fake {name:str,tenths:Vec<u64>,result:Vec<u64>,rate:u64,answer:str}
+@derive(std.Json)
+struct Demo {fictional_list_usd_per_million_output:u64,rows:Vec<Fake>}
+fn sample(raw:str)->Run {
+ let src:Demo=std.json.decode(raw) ?? Demo{fictional_list_usd_per_million_output:0,rows:[]}
+ let d=blank();d.title="Interval logic";d.sample=true;d.total=96000;d.closed=true
+ for f in src.rows {
+  let r=Row{name:f.name.clone(),points:[]}
+  for i in 0u64..f.tenths.len() {
+   let v=f.result[i];let ms=f.tenths[i]*100
+   let out=(f.rate+((i*17+f.rate)%23)-11)*f.tenths[i]/10
+   let cost=out.to_f64()*src.fictional_list_usd_per_million_output.to_f64()/1000000.0
+   let n=i+1
+   let prompt=if i==6 {"Combine overlapping ranges. Return half-open intervals in ascending order.\n[2, 7)   [5, 11)   [13, 16)"} else {"What is the length of [0, ${n})? Reply with digits only."}
+   let expected=if i==6 {"[2, 11) and [13, 16)"} else {"${n}"}
+   let answer=if i==6 {f.answer.clone()} else if v==0 {expected.clone()} else if v==1 {"${n+1}"} else {"Length: ${n}"}
+   r.points.push(Point{id:"Question ${two(n)}",prompt:prompt,expected:expected,reply:answer,status:if v==0 {"PASS"} else {"MISS"},wrapped:v==2,duration:ms,end:i*8000+ms,output_tokens:.Some(out),cost_estimate_usd:.Some("${cost}"),price_date:.Some("sample"),price_source:.Some("fixture"),action:.None,effort:.None,thinking_tokens:.None})
+  }
+  d.rows.push(move r)
+ }
+ d
+}
+fn dollars(cost:f64)->str {
+ let m=(cost*1000.0+0.5).to_u64()
+ if m==0 && cost>0.0 {return "<0.001"}
+ "${m/1000}.${m/100%10}${two(m%100)}"
+}
+@derive(std.Json)
+struct Meter {state:str,calls:u64,done:u64,outputs:Option<u64>,cost:Option<f64>,values:Vec<str>,question:str,since:u64}
+fn meter(r:Row,ms:u64,closed:bool,errors:bool)->Meter {
+ let m=Meter{state:"Waiting",calls:0,done:0,outputs:.None,cost:.None,values:["-","-","-","-","-"],question:"-",since:0}
+ let amount=0.0f64;let priced=true;let counted=true;let out=0u64
+ let scored=0u64;let right=0u64;let faults=0u64;let longest=0u64
+ for b in r.points {
+  if start(b)>ms {continue}
+  m.since=start(b);m.calls+=1;m.question=b.id.clone()
+  if !complete(b,ms) {
+   m.state=if b.action is .Some(a) {a.clone()} else {"Thinking"}
+   m.values[3]="${decimal((ms-m.since)/100)}s"
+   continue
+  }
+  m.done+=1
+  let v=kind(b)
+  m.state=if b.status=="TIMEOUT" {"Timed out"} else if v==3 {"Failed"} else {"Waiting"}
+  if v<3 {scored+=1;if v==0 {right+=1}}
+  if v>=1 && v<=3 {faults+=1}
+  if b.duration>longest {longest=b.duration}
+  m.values[3]="${decimal((b.duration+50)/100)}s"
+  m.values[0]="-"
+  if b.output_tokens is .Some(n) {
+   out+=n
+   if b.duration>0 && v!=3 {m.values[0]=decimal((n*10000+b.duration/2)/b.duration)}
+  } else {counted=false}
+  let cost=std.num.parse_f64(b.cost_estimate_usd ?? "") ?? -1.0
+  if cost>=0.0 && std.f64.is_finite(cost) && b.output_tokens!=.None && credit(b) {amount+=cost} else {priced=false}
+ }
+ if m.done>0 {
+  if priced {m.cost=.Some(amount);m.values[1]=dollars(amount)}
+  if counted {m.outputs=.Some(out)}
+  if scored>0 {m.values[2]="${right}/${scored}"}
+  m.values[4]=if errors {"${faults}"} else {"${decimal((longest+50)/100)}s"}
+  if closed && m.done==r.points.len() && m.state=="Waiting" {m.state="Done"}
+ }
+ m
+}
+test "original strict results" {
+ provide {std.sys.Host} {
+ let d=parse_record(std.sys.Fs.read_text("replay.json") ?? "")
+ assert d.valid
+ assert d.rows.len()==5
+ for i in 0u64..5 {
+  let m=meter(d.rows[i],d.total,true,true)
+  assert m.done==40
+  assert m.values[2]==["34/34","30/34","16/34","14/34","34/34"][i]
+  assert m.values[0]=="-" && m.values[1]=="-"
+ }
+ }
+}
+fn credit(b:Point)->bool {
+ let url=b.price_source ?? ""
+ let date=b.price_date ?? ""
+ if url=="fixture" && date=="sample" {return true}
+ if !url.starts_with("https://") || url.len()<=8 {return false}
+ try {let _=std.time.parse_date(date)?} catch {_=>{return false}}
+ true
+}

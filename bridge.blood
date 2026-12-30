@@ -165,6 +165,11 @@ fn repeat40(args:Vec<str>)->str needs {std.sys.Fs,std.sys.Env,std.sys.Random,std
     std.sys.Fs.write_atomic("$dest/prices.json",prices)?
     let rates=parse(prices)
     let file="$dest/results.csv"
+    let timeline="$dest/screen.jsonl"
+    let origin=std.sys.Clock.now()
+    for name in ["claude-haiku-5-5","claude-opus-5-6","claude-sonnet-5-6","gpt-6-luna","gpt-6.3-astra"] {
+        append_line(timeline,"{\"model\":${std.json.encode(name)},\"job\":\"Precision 40\"}")?
+    }
     append_line(file,"case,question,reference,category,model,ask,answer,score,seconds,end_to_end_s,observation,input_tokens,output_tokens,version,cost_estimate_usd,price_date,price_source,effort,thinking_tokens")?
     for n in 1..4 {
         for item in items {
@@ -175,6 +180,9 @@ fn repeat40(args:Vec<str>)->str needs {std.sys.Fs,std.sys.Env,std.sys.Random,std
                 let cat=col(item,"category")
                 let payload="{\"model\":${std.json.encode(model)},\"messages\":[{\"role\":\"user\",\"content\":${std.json.encode(q)}}]}"
                 let uid=std.Uuid.v4()?.text()
+                let begin=(std.sys.Clock.now()-origin)/1000000
+                let key="$id #$n"
+                append_line(timeline,screen_event(model,key,q,ref,"START","",begin,begin,.Null))?
                 let start=std.sys.Clock.now()
                 let w=forward(payload) ?? unavailable()
                 let seconds=(std.sys.Clock.now()-start).to_f64()/1000000000.0
@@ -185,7 +193,15 @@ fn repeat40(args:Vec<str>)->str needs {std.sys.Fs,std.sys.Env,std.sys.Random,std
                 let data=std.json.encode(row)
                 append_line("$dest/observations.jsonl",data)?
                 let answer=field(field(field(body,"choices").at(0) ?? .Null,"message"),"content")
-                if row.error is .Some(_) || !answer.is_str() {return "error: upstream failure, no retries\n"}
+                let end=begin+(seconds*1000.0+0.5).to_u64()
+                if row.error is .Some(_) || !answer.is_str() {
+                    append_line(timeline,screen_event(model,key,q,ref,"ERROR","",begin,end,parse(data)))?
+                    append_line(timeline,"END")?
+                    return "error: upstream failure, no retries\n"
+                }
+                let response=maybe_text(answer)
+                let state=if cat=="Explain" {"UNSCORED"} else if response.trim()==ref.trim() {"PASS"} else {"MISS"}
+                append_line(timeline,screen_event(model,key,q,ref,state,response,begin,end,parse(data)))?
                 let text=maybe_text(answer)
                 let mark=if cat=="Explain" {""} else if text.trim()==ref.trim() {"1"} else {"0"}
                 let elapsed=if field(body,"seconds").is_number() {real(body,"seconds")} else {seconds}
@@ -196,6 +212,7 @@ fn repeat40(args:Vec<str>)->str needs {std.sys.Fs,std.sys.Env,std.sys.Random,std
             }
         }
     }
+    append_line(timeline,"END")?
     "600 attempts saved.\n"
 }
 fn post_body(raw:str)->str {

@@ -1,24 +1,48 @@
-![Five Arteries: five AI models racing through 40 questions](docs/demo.png)
-
 # Hemodynamics
 
-**AI model testing you can watch. Written in [Blood](https://github.com/anomalyco/blood).**
+Watch several models answer the same questions. Each instrument strip shares a
+clock and a reply-time scale. Open a beat to read the question, the reference
+and the recorded answers side by side.
 
-Give several AI models the same questions, score every reply, then replay the
-whole run as a race. Each model is a glass vessel that fills as it answers.
-Each peak is one reply, and a tall peak was a slow one. An X marks a wrong answer.
-A ring marks a right answer in the wrong format. Both count as strict misses.
-Click any peak to read the question, the expected answer and what each model said.
+![Six simulated models in the command center](docs/running.png)
 
-| Mid-race | Finish | One question, every reply |
-| --- | --- | --- |
-| ![Mid-race](docs/running.png) | ![Finish](docs/final.png) | ![Answer panel](docs/answer.png) |
+[Inspect a reply](docs/answer.png) | [Narrow screen](docs/phone.png) | [Recorded run](docs/recorded.png)
+
+The **SAMPLE** views use fictional answers, tokens, timings and prices.
+Use `./hd` for the recorded Precision 40 run, `./hd --sample` for the
+simulation or `./hd --follow PATH` for a growing [timeline](docs/recording.md).
+The monitor itself never contacts a provider.
+
+## Build from a clean checkout
+
+On Linux x86-64 or WSLg install bubblewrap, util-linux, SDL2 and Cairo
+development libraries and Liberation fonts. Use a host with user namespaces,
+CPU cores 0 and 1 available and display :0 for interactive use. Headless
+captures and checks use the same renderer. The offline Bloodshot 0.1.1
+bundle supplies the [pinned viewer toolchain](monitor/version.txt).
+Set these paths to your installed directories. The evaluator uses Blood 0.0.21.
+
+    export BLOODSHOT=/opt/bloodshot
+    export HD_TOOLCHAIN=/opt/blood
+    export LLVM_ROOT="$HD_TOOLCHAIN/llvm/usr"
+    export PATH="$HD_TOOLCHAIN/blood:$LLVM_ROOT/bin:$PATH"
+    export LD_LIBRARY_PATH="$LLVM_ROOT/lib${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
+    export BLOOD_CC="$LLVM_ROOT/bin/clang"
+    blood check && blood test && blood build evalbench.main -o evalbench
+    ./hd --build
+    (cd monitor && ./sandbox blood check && ./sandbox blood test)
+    ./hd --smoke
+    ./hd
+
+Use `./hd` from this directory. The evaluator and monitor are written in
+[Blood](https://github.com/anomalyco/blood), including direct SDL2 and Cairo
+bindings. Build dependencies and fonts are separate installations.
 
 ## What it does
 
 - **Scores** replies in one small program, `hd`: run, show, compare, HTML report.
 - **Flags regressions** between two runs in accuracy, speed, tokens and cost.
-- **Replays** any recorded run, with any number of models and questions.
+- **Replays** recorded runs, with one to eight models.
 - **Keeps gaps honest.** A value nobody measured shows as unknown, never zero.
   A missing reply is never counted as a wrong one.
 - **Works offline.** Replay and scoring need no account, key or network.
@@ -44,28 +68,11 @@ These questions are also too easy to separate the strongest models. Haiku and As
 both got every one right, so this run says nothing about how far apart they are on
 hard work. A harder question set is being built.
 
-## Run it
+The nine archived code-reading prompts appear as topic summaries. All 200
+replies, reference values, timings and marks are preserved.
 
-It needs Linux x86-64 (or WSLg on Windows), Blood and an offline Bloodshot
-0.1.1 bundle. This is an early release and setup takes several steps:
-see [Install and run](docs/guide.md#install-and-run).
-
-    blood test && blood build -o evalbench
-    ./hd --build
-    ./hd
-
-On Debian and Ubuntu `hd` can already mean hexdump, so use `./hd` from this folder.
-
-## How it is made
-
-Blood runs the scoring, the replay, the layout and the controls. A small C file
-connects it to SDL2 and Cairo for the window. The glass and liquid are PNG
-layers painted ahead of time by a C++ tool in `tools/`. Blood routines
-import recordings, classify misses, calculate ranges and check the results.
-
-- [Full guide](docs/guide.md): your own runs, controls, scoring rules, live runs, checks
+- [Guide and controls](docs/guide.md)
 - [Recording format](docs/recording.md)
-- [Timing measurements](docs/measurements.txt)
 
 ## Licence
 

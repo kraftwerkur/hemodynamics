@@ -81,7 +81,7 @@ fn layout(path:str,folder:str)->str needs {std.sys.Fs,std.sys.Process} fails {st
     let real:Vec<Track>=std.json.decode(read("monitor/film/studio/replay.json"))?
     if real.len()!=5 {return "error: missing lanes\n"}
     let out=""
-    for n in [1u64,2,3,4,5,6,7,8,12] {
+    for n in [1u64,2,3,4,5,6,7,8] {
         let fixture:Vec<Track>=[]
         if n<=5 {for i in 0..n {fixture.push(real[i].clone())}}
         else {
@@ -92,50 +92,24 @@ fn layout(path:str,folder:str)->str needs {std.sys.Fs,std.sys.Process} fails {st
         std.sys.Fs.write_atomic(path,std.json.encode(fixture))?
         for small in [false,true] {
             let verdict=window(path,"--audit",small,n>5,false)?
-            if verdict=="timeout" {return "error: audit deadline\n"}
+            let rows:Vec<std.json.Value>=std.json.decode(verdict)?
+            if rows.len()!=n {return "error: displayed row count\n"}
+            for i in 0..n {
+                if number(rows[i],"done")!=fixture[i].points.len() {return "error: displayed count\n"}
+            }
             if n==8 {
                 let b=window(path,"--bench",small,true,false)?
-                if small {let more=window(path,"--bench",true,true,true)?}
             }
             if folder!="" && (n<=3 || n==8) {
                 let device=if small {"phone"} else {"desktop"}
                 let prefix=if n==8 {"test-data-"} else {""}
                 let dest="$folder/$prefix$n-$device"
                 let shot=window(path,"--captures",small,n>5,false)?
-                let bytes=std.sys.Fs.copy_file("monitor/film/studio/mid.png","$dest.png")?
-                if small && n==8 {
-                    let more=window(path,"--captures",true,true,true)?
-                    let size=std.sys.Fs.copy_file("monitor/film/studio/mid.png","$dest-2.png")?
-                }
+                let source=if small {"phone"} else {"station"}
+                let bytes=std.sys.Fs.copy_file("monitor/film/studio/$source.png","$dest.png")?
             }
         }
         out.push("$n models passed\n")
-    }
-    for i in [1u64,2,4] {
-        let expected=if i==1 {"too close to call"} else if i==2 {"clear lead"} else {"Tied on accuracy / Haiku 2.3x faster"}
-        let pair:Vec<Track>=[real[0].clone(),real[i].clone()]
-        std.sys.Fs.write_atomic(path,std.json.encode(pair))?
-        let before=window(path,"--audit",false,true,false)?
-        if !before.ends_with(expected) {return "error: original verdict $i $before\n"}
-        let repeated="model,question,reference,case,answer,seconds,ask,category,score\n"
-        for l in pair {for ask in 1..4 {for p in l.points {
-            let strict=p.status=="PASS" || p.status=="MISS"
-            let category=if strict {"Exact"} else {"Explain"}
-            let mark=if !strict {""} else if p.status=="PASS" {"1"} else {"0"}
-            let secs=p.duration.to_f64()/1000.0
-            repeated.push(csv_line([l.name.clone(),p.prompt.clone(),p.expected.clone(),p.id.clone(),p.reply.clone(),"$secs","$ask",category,mark]))
-            repeated.push("\n")
-        }}}
-        let again=imported(repeated,.Null,false)
-        let loaded:Vec<Track>=std.json.decode(again)?
-        if loaded[0].band!=pair[0].band || loaded[1].band!=pair[1].band {return "error: repeated interval\n"}
-        std.sys.Fs.write_atomic(path,again)?
-        if window(path,"--audit",false,true,false)?!=before {return "error: changed verdict $i\n"}
-    }
-    for count in [1u64,3] {
-        std.sys.Fs.write_atomic(path,imported(synthetic(count),.Null,false))?
-        let v=window(path,"--audit",false,true,false)?
-        if v!="North vs East / clear lead" {return "error: repeated verdict $v\n"}
     }
     out
 }

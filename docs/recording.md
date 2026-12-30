@@ -67,3 +67,37 @@ not a judgement of the reasoning. No judge calls are involved.
 After approval, `./hd proxy --approved-cli-run` prints a temporary loopback
 URL. Send one JSON POST per connection with a Content-Length header. Stop
 the listener with Ctrl+C. Without the flag it opens no connection.
+
+## Monitor timeline
+
+The repeat command also appends screen.jsonl. Follow that file during a run
+or replay it later. It includes questions and replies. Keep it private.
+A local demonstration needs no credentials. In one terminal start
+`./hd screen-fixture fresh-directory`. In another, after the file appears, run
+
+    ./hd --follow fresh-directory/screen.jsonl
+    ./hd --replay fresh-directory/screen.jsonl
+
+The first command tracks newly appended lines on the same inode. Use one
+writer. Never replace or truncate a file under observation. Each UTF-8 line
+ends in LF. An incomplete trailing line waits for the next read. A final
+literal END line closes the recording. A client that stops without END leaves
+the recording open. LIVE requires a pending call in follow mode.
+
+    {"model":"Local","job":"Addition","allowance":"Local 70% left"}
+    {"model":"Local","point":{"id":"01","prompt":"2+2?","expected":"4","reply":"","status":"START","wrapped":false,"duration":0,"end":0}}
+    {"model":"Local","point":{"id":"01","prompt":"2+2?","expected":"4","reply":"4","status":"PASS","wrapped":false,"duration":1500,"end":1500,"output_tokens":45}}
+    END
+
+Declare each model once to reserve its position. Use unique IDs per model
+and the same ID across models for the same question. The end field is
+milliseconds since run start. Duration is full request milliseconds.
+START uses the start offset and duration zero. The next event for that
+model must complete that request with matching ID and start. Completion-only
+records are also accepted. Use PASS, MISS (wrapped for a format miss),
+JUDGED, UNSCORED, ERROR or TIMEOUT. Optional action text labels repair
+operations such as Write, Test or Submit. Optional job and allowance labels
+should contain only safe display text, never credentials. Optional
+cost_estimate_usd is a decimal string with price_date and price_source.
+The recorder writes estimates only from its dated price file. Missing
+measurements remain absent. The viewer never estimates from model names.

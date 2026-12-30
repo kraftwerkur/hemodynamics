@@ -1,0 +1,157 @@
+namespace monitor
+fn draw(c:u64,d:Run,t:f64,p:bool,sel:str,paused:bool,errors:bool,live:bool,scroll:f64) needs {S} {
+ S.cap(c,1);S.join(c,1)
+ box(c,0.0,0.0,1920.0,1440.0,0x0c090b,1.0)
+ let top=if p {205.0} else {186.0}
+ let ms=(t*1000.0+0.5).to_u64()
+ let span=if p {1092.0} else {787.0}
+ let h=if d.rows.is_empty() {span} else {span/d.rows.len().to_f64()}
+ if !p {box(c,326.0,top,914.0,787.0,0x321414,0.32)}
+ header(c,d,t,p,paused,errors,live)
+ if d.rows.is_empty() {txt(c,"No recorded calls",32.0,top+92.0,32.0,2,0xffeedc,590.0)}
+ for i in 0u64..d.rows.len() {
+  let m=meter(d.rows[i],ms,d.closed,errors)
+  lane(c,d.rows[i],t,top+h*i.to_f64(),h,p,m,paused,errors)
+ }
+ footer(c,t,p,paused || (d.closed && ms>=d.total),std.f64.max(t,d.total.to_f64()/1000.0),judged(d))
+ if sel!="" {inspect(c,d,t,p,sel,scroll)}
+}
+fn navigate(d:Run,t:f64,sel:str,back:bool)->str {
+ let ids:Vec<str>=[]
+ for r in d.rows {for b in r.points {
+  if complete(b,(t*1000.0+0.5).to_u64()) && !ids.contains(b.id) {ids.push(b.id.clone())}
+ }}
+ let n=ids.len()
+ if n==0 {return ""}
+ for i in 0u64..n {if ids[i]==sel {return ids[(i+if back {n-1} else {1})%n].clone()}}
+ ids[n-1].clone()
+}
+fn preview(c:u64,img:u64,run:Run,w:i32,h:i32,p:bool,args:Vec<str>) ->u8 needs {S,std.sys.Fs} {
+ let smoke=args.contains("--smoke")
+ let capture=args.contains("--captures")
+ if smoke || capture {let _=S.env(c"SDL_VIDEODRIVER",c"dummy",1)}
+ if S.init(32)!=0 {return 5}
+ let win=S.window(c"Hemodynamics",0x2fff0000,0x2fff0000,if p {450} else {1280},if p {900} else {720},36)
+ if win==0 {return 6}
+ let src=S.wrap(S.pixels(img),w,h,32,w*4,0x16362004)
+ if src==0 {return 7}
+ let e=Event{kind:0,stamp:0,id:0,which:0,detail:0,x:0,y:0,pad:0,a:0,b:0,d:0}
+ let d=run.clone()
+ let follow=args.contains("--follow")
+ let t=if follow {d.total.to_f64()/1000.0} else if args.contains("--at-40") {std.f64.min(40.0,d.total.to_f64()/1000.0)} else {0.0}
+ let paused=args.contains("--at-40");let sel="";let errors=true;let running=true;let scroll=0.0f64
+ let last=S.ticks();let poll=last;let started=last
+ let prior=""
+ while running {
+  let now=S.ticks()
+  if !paused {t+=(now-last).to_f64()/1000.0}
+  last=now
+  if follow && !d.closed && now-poll>=150 {
+   poll=now
+   let raw=std.sys.Fs.read_text("/run.json") ?? prior.clone()
+   if raw!=prior {
+    if !raw.starts_with(prior) {return 9}
+    let next=parse_record(raw)
+    if !next.valid || next.rows.len()>8 {return 10}
+    d=move next;prior=move raw
+    if !paused {t=if d.closed {d.total.to_f64()/1000.0} else {std.f64.max(t,d.total.to_f64()/1000.0)}}
+   }
+  }
+  let total=d.total.to_f64()/1000.0
+  if d.closed && t>total {t=total}
+  while S.poll(mut e)>0 {
+   if e.kind==256 {running=false}
+   if e.kind==1027 && sel!="" {scroll=std.f64.max(0.0,scroll-e.x.to_f64()*64.0)}
+   if e.kind==768 {
+    if e.x==27 {if sel!="" {sel=""} else {running=false}}
+    if e.x==32 || e.x==112 {
+     sel=""
+     if t>=total && d.closed {t=0.0;paused=false} else {paused=!paused}
+    }
+    if e.x==13 || e.x==1073741904 || e.x==1073741903 {
+     sel=navigate(d,t,sel,e.x==1073741904);paused=true;scroll=0.0
+    }
+    if e.x==1073741906 {scroll=std.f64.max(0.0,scroll-70.0)}
+    if e.x==1073741905 {scroll+=70.0}
+   }
+   if e.kind==1025 || (e.kind==1024 && e.detail==1) {
+    let ww=w;let hh=h;S.dimensions(win,mut ww,mut hh)
+    if ww<=0 || hh<=0 {continue}
+    let x=e.x.to_f64()*w.to_f64()/ww.to_f64()
+    let y=e.y.to_f64()*h.to_f64()/hh.to_f64()
+    if y>=if p {1320.0} else {973.0} {
+     sel=""
+     if x<100.0 && e.kind==1025 {if t>=total && d.closed {t=0.0;paused=false} else {paused=!paused}}
+     let length=if p {514.0f64} else {492.0f64}
+     if x>=173.0 && x<=173.0+length {t=(x-173.0)*total/length;paused=true}
+    } else if e.kind==1025 {
+     if sel!="" {sel=""}
+     else if (!p && x>1790.0) || (p && x>580.0 && y>=205.0 && !d.rows.is_empty() && ((y-205.0)*d.rows.len().to_f64()).to_u64()%1092>685) {errors=!errors}
+     else {sel=hit(d,t,p,x,y);if sel!="" {paused=true;scroll=0.0}}
+    }
+   }
+  }
+  draw(c,d,t,p,sel,paused,errors,follow && !paused && t>=total,scroll)
+  S.flush(img)
+  if S.copy(src,0,S.screen(win),0)!=0 || S.present(win)!=0 {return 8}
+  if smoke {running=false}
+  if capture {
+   if now-started>15000 {return 11}
+   if d.closed {
+    if S.png(img,if p {c"phone.png"} else {c"station.png"})!=0 {return 3}
+    running=false
+   }
+  }
+  S.sleep(12)
+ }
+ S.free(src);S.close(win);S.quit()
+ 0
+}
+pub fn main()->u8 {
+ provide {std.sys.Host,S} {
+ let args=std.os.args()
+ let p=args.contains("--phone");let movie=args.contains("--movie");let follow=args.contains("--follow")
+ let path=if args.contains("--external") {"/run.json"} else {"replay.json"}
+ let d=if args.contains("--sample") && !args.contains("--external") {sample(std.sys.Fs.read_text("sample.json") ?? "")} else {parse_record(std.sys.Fs.read_text(path) ?? "invalid\n")}
+ if args.contains("--test-data") {d.sample=true}
+ if !args.contains("--external") && !d.sample {d.title="Precision 40"}
+ let audit=args.contains("--audit");let bench=args.contains("--bench");let capture=args.contains("--captures")
+ if !d.valid || d.rows.len()>8 || (movie && p) {return 1}
+ let w=if p {720i32} else {1920i32};let h=if p {1440i32} else {1080i32}
+ let img=S.image(0,w,h);let c=S.create(img)
+ if follow && capture || (!movie && !capture && !audit && !bench) {
+  let result=preview(c,img,d,w,h,p,args)
+  S.destroy(c);S.release(img);return result
+ }
+ let start=std.perf.now_ns()
+ let total=d.total.to_f64()/1000.0
+ let frames=if movie {240u64} else if bench {60u64} else {1u64}
+ for j in 0u64..frames {
+  let t=if movie {std.f64.min(total,(if d.sample {63.8} else {0.0})+j.to_f64()/24.0)} else if bench {total*j.to_f64()/60.0} else if args.contains("--at-40") {std.f64.min(40.0,total)} else if args.contains("--sample") && !audit && !args.contains("--end") {69.1} else {total}
+  let sel=if args.contains("--inspect") {if args.contains("--sample") {"Question 07"} else {navigate(d,t,"",false)}} else {""}
+  draw(c,d,t,p,sel,sel!="",true,false,0.0);S.flush(img)
+  if movie {
+   let addr=S.pixels(img);let off=0u64
+   while off<8294400 {
+    let n=S.write(1,addr+off,8294400-off)
+    if n<=0 {return 2}
+    off+=n.to_u64()
+   }
+  } else if capture {
+   let result=S.png(img,if p {c"phone.png"} else if sel!="" {c"inspect.png"} else {c"station.png"})
+   if result!=0 {return 3}
+  }
+ }
+ if audit {
+  let rows:Vec<Meter>=[]
+  for r in d.rows {rows.push(meter(r,d.total,d.closed,true))}
+  let _=std.sys.Stdio.write_out("${std.json.encode(rows)}\n") ?? ()
+ }
+ if bench {
+  let us=(std.perf.now_ns()-start)/60000
+  let _=std.sys.Stdio.write_out("${us} us/frame\n") ?? ()
+ }
+ S.destroy(c);S.release(img)
+ 0
+ }
+}

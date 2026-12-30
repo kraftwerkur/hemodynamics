@@ -1,0 +1,98 @@
+namespace monitor
+fn wrap(text:str,cols:u64)->Vec<str> {
+ let result:Vec<str>=[]
+ for l in text.replace("\r","").replace("\t","    ").split("\n") {
+  let start=0u64
+  while start+cols<l.len() {
+   let end=start+cols
+   while end>start && l.byte(end)>=128 && l.byte(end)<192 {end-=1}
+   let pos=end
+   while pos>start+cols/2 && l.byte(pos)!=32 {pos-=1}
+   if l.byte(pos)==32 {end=pos+1}
+   result.push(l[start..end].clone());start=end
+  }
+  result.push(l[start..l.len()].clone())
+ }
+ result
+}
+fn block(c:u64,s:str,x:f64,y:f64,w:f64,z:f64,tint:u64)->f64 needs {S} {
+ let cursor=y
+ for l in wrap(s,(w/(0.61*z)).to_u64()) {
+  if cursor>=0.0 && cursor<1490.0 {txt(c,l,x,cursor,z,1,tint,w)}
+  cursor+=z*1.35
+ }
+ cursor
+}
+fn inspect(c:u64,d:Run,t:f64,p:bool,sel:str,scroll:f64) needs {S} {
+ let ms=(t*1000.0+0.5).to_u64()
+ let cream=0xffeedau64;let soft=0xcdb2a6u64;let gold=0xedba90u64
+ let w=if p {720.0} else {1920.0};let top=if p {205.0} else {310.0}
+ let bottom=if p {1320.0} else {973.0}
+ let expected="-";let prompt="-"
+ box(c,0.0,185.0,w,bottom-185.0,0x070406,0.42)
+ for r in d.rows {for b in r.points {
+  if b.id==sel && complete(b,ms) {
+   expected=b.expected.clone();prompt=b.prompt.clone()
+   if !p && r.name==d.rows[0].name && ms-b.end<48000 {
+    let x=1240.0-(ms-b.end).to_f64()*914.0/48000.0
+    dot(c,x,249.0,23.0,cream,0.11);line(c,x,225.0,x,top,1.5,gold,1.0)
+   }
+  }
+ }}
+ box(c,0.0,top,w,bottom-top,0x120d0e,1.0)
+ box(c,0.0,top,w,2.0,gold,1.0)
+ S.save(c);S.rect(c,0.0,top,w,bottom-top);S.clip(c)
+ glow(c,115.0,top+300.0,500.0,0.13)
+ txt(c,sel,35.0,top+49.0,27.0,3,gold,388.0)
+ txt(c,"Close",w-96.0,top+48.0,22.0,2,cream,115.0)
+ if !p {
+  for j in 0u64..4 {txt(c,["MODEL","REPLY","RESULT","TIME"][j],[642.0f64,968.0,1548.0,1733.0][j],top+49.0,19.0,3,soft,186.0)}
+  box(c,592.0,top+31.0,1.0,bottom-top-48.0,cream,0.16)
+ }
+ S.rect(c,0.0,top+65.0,w,bottom-top-65.0);S.clip(c)
+ let y=top+106.0-scroll
+ let x=if p {34.0} else {642.0}
+ let width=if p {650.0} else {525.0}
+ let q=block(c,prompt,35.0,y,width,if p {25.0} else {24.0},cream)
+ txt(c,"EXPECTED",35.0,q+24.0,19.0,3,gold,247.0)
+ let next=block(c,expected,35.0,q+65.0,width,25.0,cream)
+ if p {y=next+43.0}
+ for r in d.rows {
+  let answer="-";let status="-";let seconds="-";let k=5u64;let detail=""
+  for b in r.points {
+   if b.id==sel && complete(b,ms) {
+    k=kind(b);answer=b.reply.clone();status=if k>=3 {b.status.clone()} else {label(k)}
+    seconds="${decimal((b.duration+50)/100)}s"
+    if b.effort is .Some(e) {detail=e.clone()}
+    if b.thinking_tokens is .Some(n) {detail.push("   thinking ${n}")}
+   }
+  }
+  box(c,x,y-34.0,w-x-32.0,1.0,cream,0.13)
+  txt(c,r.name,x,y,25.0,3,cream,if p {342.0} else {290.0})
+  let sx=if p {419.0} else {1548.0}
+  if k<=2 {beat(c,sx,y-7.0,16.0,0.56,k)}
+  txt(c,status,sx+32.0,y,22.0,3,color(k),135.0)
+  txt(c,seconds,if p {595.0} else {1733.0},y,23.0,1,cream,103.0)
+  if detail!="" {txt(c,detail,x,y+24.0,17.0,2,soft,279.0)}
+  let z=block(c,answer,if p {x} else {968.0},if p {y+if detail=="" {36.0} else {61.0}} else {y},if p {650.0} else {514.0},23.0,cream)
+  y=std.f64.max(y+87.0,z+44.0)
+ }
+ S.restore(c)
+}
+fn hit(d:Run,t:f64,p:bool,x:f64,y:f64)->str {
+ let top=if p {205.0} else {186.0}
+ let height=if p {1092.0} else {787.0}
+ let right=if p {683.0} else {1240.0}
+ let w=if p {655.0} else {914.0}
+ if y<top || y>=top+height || x>right+10.0 || x<right-w {return ""}
+ let i=((y-top)*d.rows.len().to_f64()/height).to_u64()
+ if i>=d.rows.len() {return ""}
+ let chosen="";let best=35.0f64
+ for b in d.rows[i].points {
+  if !complete(b,(t*1000.0+0.5).to_u64()) {continue}
+  let dx=x-right+(t-b.end.to_f64()/1000.0)*w/48.0
+  let distance=if dx<0.0 {-dx} else {dx}
+  if distance<best {best=distance;chosen=b.id.clone()}
+ }
+ chosen
+}
