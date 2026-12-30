@@ -52,6 +52,7 @@ pub fn summary(r: Run) -> str {
     }
     let n = r.cases.len()
     let out = "$n cases, $skipped unscored\n"
+    out.push(run_usage(r))
     let names: Vec<str> = ["quality", "accuracy", "latency_ms", "tokens", "cost"]
     for name in names {
         let avg = display(mean(r, name))
@@ -87,11 +88,25 @@ pub fn compare(a: Run, b: Run) -> str {
     let bad = out.contains("regression")
     let good = out.contains("improvement")
     let status = if bad && good { "mixed" } else if bad { "regression" } else if good { "improvement" } else if out.contains("unchanged") { "unchanged" } else { "unavailable" }
-    "$status\n$out"
+    "$status\nBase ${run_usage(a)}Current ${run_usage(b)}$out"
 }
 
 test "thresholds and direction" {
     assert change("accuracy", .Some(1.0), .Some(0.8), 5.0).contains("regression high")
     assert change("tokens", .Some(100.0), .Some(75.0), 15.0).contains("improvement medium")
     assert change("cost", .None, .Some(1.0), 20.0).contains("unknown")
+}
+
+fn run_usage(r:Run)->str {
+    let level=""
+    let total:u64=0
+    let complete=true
+    for a in r.answers {
+        let current=a.effort ?? "unknown"
+        if level=="" {level=current.clone()} else if current!=level {level="mixed"}
+        if a.thinking_tokens is .Some(n) {total+=n} else {complete=false}
+    }
+    let count=if complete {"$total"} else {"unknown"}
+    let latency=display(mean(r,"latency_ms"))
+    "effort=$level thinking=$count mean_ms=$latency\n"
 }

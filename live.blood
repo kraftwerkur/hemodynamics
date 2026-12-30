@@ -28,6 +28,7 @@ pub fn requests(q: Vec<Case>, model: str) -> str {
 pub fn replies(q: Vec<Case>, raw: str) -> Vec<Answer> fails { std.json.Bad } {
     let bytes = std.bytes.of_str(raw)
     let root = std.json.Cursor.new(bytes)
+    let data=parse(raw)
     let answers: Vec<Answer> = []
     for i in 0..q.len() {
         let .Some(row) = root.next_elem()? else { return [] }
@@ -39,7 +40,10 @@ pub fn replies(q: Vec<Case>, raw: str) -> Vec<Answer> fails { std.json.Bad } {
             if n > 0 { tokens = .Some(n) }
         }
         let ms = row.field("seconds")?.as_f64()? * 1000.0
-        answers.push(Answer { id: q[i].id.clone(), output: move output, latency_ms: .Some(ms), tokens: tokens, cost: .None })
+        let item=data.at(i) ?? .Null
+        let response=field(item,"body")
+        let level=fallback(item,"requested_effort","effort").as_str() ?? val(response,"reasoning_effort")
+        answers.push(Answer { effort:if level=="" {.None} else {.Some(level)},thinking_tokens:thinking_count(field(response,"usage")),id: q[i].id.clone(), output: move output, latency_ms: .Some(ms), tokens: tokens, cost: .None })
     }
     if root.next_elem()? is .Some(_) || !root.at_end() { return [] }
     answers

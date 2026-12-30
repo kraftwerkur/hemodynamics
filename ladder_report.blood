@@ -33,7 +33,7 @@ fn sign_prob(wins:u64,losses:u64) -> f64 {
 struct Matchup { left:str,right:str,n:u64,wins:u64,losses:u64,p:f64,holm:f64 }
 
 @derive(std.Json)
-struct Bucket {model:str,group:str,rate:Rate,seconds:f64,tokens:u64,known:u64}
+struct Bucket {effort:str,thinking_tokens:Option<u64>,model:str,group:str,rate:Rate,seconds:f64,tokens:u64,known:u64}
 
 @derive(std.Json)
 struct Analysis {resources:Vec<Budget>,rows:Vec<Verdict>,rates:Vec<Bucket>,pairs:Vec<Matchup>}
@@ -44,18 +44,23 @@ fn measure(trials:Vec<Trial>,rows:Vec<Verdict>,model:str,group:str,excluded:Set<
     let secs:f64=0.0
     let tokens:u64=0
     let known:u64=0
+    let thinking:u64=0
+    let complete=true
+    let level=""
     for i in 0..trials.len() {
         let t=trials[i]
+        if t.model==model {level=rows[i].effort.clone()}
         if t.model==model && !excluded.contains(t.id) && (group=="all" || t.id.starts_with("$group-") || t.id.contains("-$group-")) {
             if rows[i].score is .Some(q) {
                 n+=1
                 if q==1.0 {hits+=1}
                 secs+=t.elapsed
+                if t.thinking_tokens is .Some(x) {thinking+=x} else {complete=false}
                 if t.tokens is .Some(v) {tokens+=v; known+=1}
             }
         }
     }
-    Bucket{model:model.clone(),group:group.clone(),rate:wilson(n,hits),seconds:secs,tokens:tokens,known:known}
+    Bucket{effort:level,thinking_tokens:if complete && n>0 {.Some(thinking)} else {.None},model:model.clone(),group:group.clone(),rate:wilson(n,hits),seconds:secs,tokens:tokens,known:known}
 }
 
 fn analyze(trials:Vec<Trial>,rows:Vec<Verdict>,models:Vec<str>) -> str {
@@ -122,6 +127,7 @@ pub fn ladder(raw:str,mode:str) -> str fails {std.json.Bad} {
     let names:Set<str>=Set.new()
     let rows:Vec<Verdict>=[]
     for t in trials {
+        if t.effort!=trials[0].effort {return "error: report each effort separately\n"}
         if t.arm=="job" {return "error: repository sessions require a broker\n"}
         if !t.error.is_empty() && t.error!="deadline" && t.error!="transport" && t.error!="plan_limit" && t.error!="client_crash" && t.error!="infrastructure" {return "error: unknown failure\n"}
         if t.model.contains("|") || t.id.contains("|") || t.elapsed<0.0 || t.model.is_empty() || t.id.is_empty() || !seen.insert("${t.model}|${t.arm}|${t.id}") {return "error: invalid or duplicate trial\n"}
@@ -149,4 +155,14 @@ test "paired statistics" {
     assert sign_prob(4,4)==1.0
     let r=wilson(30,30)
     assert r.low>0.886 && r.low<0.887
+}
+
+test "effort time and reported thinking accompany scores" {
+    let raw=r#"[{"model":"local","effort":"high","thinking_tokens":37,"id":"q","arm":"first","prompt":"q","reference":"43","reply":"ANSWER: 43","error":"","elapsed":1.5,"tokens":51,"repair":false,"observed":"","target":"","jobs":[],"greedy":0,"anchor":0,"bound":0}]"#
+    for mode in ["ladder-grade","ladder-report","ladder-replay"] {
+        let result=ladder(raw,mode)?
+        assert result.contains("\"high\"")
+        assert result.contains("\"thinking_tokens\":37")
+        assert result.contains("1.5") || result.contains("1500")
+    }
 }

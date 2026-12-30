@@ -1,8 +1,9 @@
 namespace evalbench
 // Shared by direct dispatch and offline peers.
 // No live schedule or private question is distributed with the evaluator.
+fn default_effort()->str {"high"}
 fn client_flags(astra:bool,job:bool,catalog:str)->Vec<str> {
-    model_flags(if astra {"codex"} else {"claude"},if astra {"gpt-6.3-astra"} else {"claude-haiku-5-5"},"medium",job,catalog)
+    model_flags(if astra {"codex"} else {"claude"},if astra {"gpt-6.3-astra"} else {"claude-haiku-5-5"},default_effort(),job,catalog)
 }
 fn question_system(job:bool)->str {
     if job {"Reply with one action as plain JSON text. The test program executes it. No tools are needed."} else {"Answer only the supplied question. Do not use tools."}
@@ -92,6 +93,6 @@ test "subscription envelope rejects active tools and unexpected agents" {
         let changed=if astra {normal.replace("agent_message","command_execution")} else {normal.replace("\"spawned\":0","\"spawned\":1")}
         assert safe_message(changed,astra) is .None
         let flags=client_flags(astra,true,"catalog")
-        assert flags.contains("medium")
+        assert flags.contains("high")
     }
 }

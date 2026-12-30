@@ -3,6 +3,7 @@ namespace evalbench
 // Supplemental records, one per request. Unknown fields are JSON null.
 @derive(std.Json)
 pub struct Observation {
+    effort: Option<str>
     id: str
     messages_sha256: str
     model: Option<str>

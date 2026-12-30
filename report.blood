@@ -22,7 +22,7 @@ pub fn report(r: Run) -> str {
         let cost = display(answer.cost)
         let ms = display(answer.latency_ms)
         let tokens = display(value(r, i, "tokens"))
-        page.push("<article><b>$id / $metric / $result</b><h2>$question</h2>$output\n\n<small>Expected: $expected\n$ms ms | $tokens tokens | USD $cost</small></article>")
+        page.push("<article><b>$id / $metric / $result | ${escape(answer_stats(answer))}</b><h2>$question</h2>$output\n\n<small>Expected: $expected\n$ms ms | $tokens tokens | USD $cost</small></article>")
     }
     page
 }

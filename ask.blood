@@ -4,7 +4,7 @@ struct Attempt {
     connector:str,
     requested_effort:str, accepted_effort:Option<str>, effort_echoed:bool,
     requested_model:str, returned_model:Option<str>, status:str, answer:Option<str>,
-    input_tokens:Option<u64>, output_tokens:Option<u64>, cached:Option<u64>,
+    thinking_tokens:Option<u64>, input_tokens:Option<u64>, output_tokens:Option<u64>, cached:Option<u64>,
     cache_write:Option<u64>, elapsed_ms:u64, question_sha256:str
 }
 fn interpret(mut record:Attempt,raw:str,astra:bool) {
@@ -20,6 +20,7 @@ fn interpret(mut record:Attempt,raw:str,astra:bool) {
         record.returned_model=.Some(keys[0].clone())
         if val(values[0],"canonicalModel")!="" {record.returned_model=field(values[0],"canonicalModel").as_str()}
     }
+    record.thinking_tokens=thinking_count(u)
     record.input_tokens=field(u,"input_tokens").as_u64()
     record.output_tokens=field(u,"output_tokens").as_u64()
     record.cached=field(u,if astra {"cached_input_tokens"} else {"cache_read_input_tokens"}).as_u64()
@@ -81,7 +82,7 @@ fn dispatch_question(entry:Connector,model:str,effort:str,q:str,dir:str,approved
     if windows && (windows_name(tmp)=="" || windows_name(exe)=="") {return "error: use mounted drive paths and HD_WINDOWS_TEMP\n"}
     std.sys.Fs.create_dir_mode(dir,448)?
     let cwd=std.test.TempDir.new_in(if windows {tmp.clone()} else {"/var/tmp"},"hd-empty-")?
-    let a=Attempt{connector:entry.kind.clone(),requested_effort:effort.clone(),accepted_effort:.None,effort_echoed:false,requested_model:model.clone(),returned_model:.None,status:"client_error",answer:.None,input_tokens:.None,output_tokens:.None,cached:.None,cache_write:.None,elapsed_ms:0,question_sha256:hash_text(q)}
+    let a=Attempt{connector:entry.kind.clone(),requested_effort:effort.clone(),accepted_effort:.None,effort_echoed:false,requested_model:model.clone(),returned_model:.None,status:"client_error",answer:.None,thinking_tokens:.None,input_tokens:.None,output_tokens:.None,cached:.None,cache_write:.None,elapsed_ms:0,question_sha256:hash_text(q)}
     let start=std.sys.Clock.now()
     try {
         if url {url_turn(mut a,entry,key,q,job,ns,fake)?} else if std.sys.Fs.list(cwd.path())?.is_empty() {
@@ -116,12 +117,13 @@ fn ask(args:Vec<str>)->str needs {std.sys.Fs,std.sys.Process,std.sys.Env,std.sys
     let approved=args[n-1]=="--approved-cli-run"
     let end=if approved {n-1} else {n}
     let url=args[1]=="--url"
-    let effort=if url {""} else {"medium"}
+    let effort=if url {""} else {default_effort()}
+    let explicit=false
     let name=""
     let i=7
     while i<end {
         if i+1>=end || args[i+1]=="" {return "error: missing option value\n"}
-        if args[i]=="--effort" {effort=args[i+1].clone()}
+        if args[i]=="--effort" && !explicit {explicit=true;effort=args[i+1].clone()}
         else if url && args[i]=="--key-env" && name=="" {name=args[i+1].clone()}
         else {return "error: invalid options\n"}
         i+=2
@@ -133,7 +135,7 @@ fn ask_fixture(args:Vec<str>)->str needs {std.sys.Stdio,std.sys.Clock,std.sys.Fs
     if (std.os.env("SYNTHETIC_API_KEY") ?? "")!="" {return "error: environment\n"}
     let data=std.bytes.Bytes.new()
     while std.sys.Stdio.read_in(mut data)?!=0 {}
-    if (data.to_str() ?? "")!="fixture" || !std.sys.Fs.list(".")?.is_empty() || !args.contains("medium") {return "error: fixture input\n"}
+    if (data.to_str() ?? "")!="fixture" || !std.sys.Fs.list(".")?.is_empty() || !args.contains("high") {return "error: fixture input\n"}
     let astra=args[2]=="exec"
     let reply=envelope(astra,"answer")
     if args.contains("claude-opus-5-6") {reply=reply.replace("claude-haiku-5-5","claude-opus-5-6")}
@@ -141,24 +143,25 @@ fn ask_fixture(args:Vec<str>)->str needs {std.sys.Stdio,std.sys.Clock,std.sys.Fs
     if args[1]=="crash" {return "error: crash\n"}
     if args[1]=="bad" {return "{"}
     if args[1]=="tool" {return if astra {reply.replace("agent_message","command_execution")} else {reply.replace("\"spawned\":0","\"spawned\":1")}}
+    if args[1]=="effort" {return if astra {reply.replace("\"turn.completed\"","\"turn.completed\",\"effort\":\"low\"")} else {reply.replace("\"subtype\"","\"effort\":\"low\",\"subtype\"")}}
     if args[1]=="wrong" {return if astra {reply.replace("\"turn.completed\"","\"turn.completed\",\"model\":\"wrong\"")} else {reply.replace("claude-haiku-5-5","wrong").replace("claude-opus-5-6","wrong")}}
     reply
 }
 fn scenarios(root:str)->str needs {std.sys.Fs,std.sys.Process,std.sys.Env,std.sys.Clock} fails {std.sys.IoError} {
     let exe=std.sys.Process.self_path()?
     for model in ["claude-haiku-5-5","gpt-6.3-astra","claude-opus-5-6","gpt-6-luna"] {
-        let modes=["good","tool","crash","timeout","bad","wrong"]
-        let want=["ok","invalid_reply","client_error","timeout","invalid_reply","wrong_model"]
+        let modes=["good","tool","crash","timeout","bad","wrong","effort"]
+        let want=["ok","invalid_reply","client_error","timeout","invalid_reply","wrong_model","wrong_effort"]
         for i in 0..modes.len() {
             let path="$root/$model-$i"
-            let dry=one_attempt(exe,model,"medium","fixture",path,false,false,"catalog",1000000000,modes[i])?
+            let dry=one_attempt(exe,model,"high","fixture",path,false,false,"catalog",1000000000,modes[i])?
             if !dry.starts_with("Dry run") || std.sys.Fs.exists(path)? {return "error: approval\n"}
-            let sent=one_attempt(exe,model,"medium","fixture",path,true,false,"catalog",if i==3 {80000000} else {2000000000},modes[i])?
+            let sent=one_attempt(exe,model,"high","fixture",path,true,false,"catalog",if i==3 {80000000} else {2000000000},modes[i])?
             let before=read("$path/result.json")
             let a=parse(before)
             if val(a,"connector")!="cli" || val(a,"status")!=want[i] {return "error: $model $i $sent"}
-            if i==0 && (val(a,"answer")!="answer" || number(a,"input_tokens")!=3 || number(a,"output_tokens")!=1) {return "error: record\n"}
-            let again=one_attempt(exe,model,"medium","fixture",path,true,false,"catalog",1000000000,"good")?
+            if i==0 && (val(a,"requested_effort")!="high" || val(a,"accepted_effort")!="high" || val(a,"answer")!="answer" || number(a,"input_tokens")!=3 || number(a,"output_tokens")!=1) {return "error: record\n"}
+            let again=one_attempt(exe,model,"high","fixture",path,true,false,"catalog",1000000000,"good")?
             if !again.contains("already claimed") || read("$path/result.json")!=before {return "error: resend\n"}
         }
     }
@@ -169,4 +172,15 @@ fn ask_check()->str needs {std.sys.Fs,std.sys.Process,std.sys.Env,std.sys.Clock}
     let out=scenarios(t.path()) ?? "error: fixture setup\n"
     std.test.TempDir.close(move t)?
     out
+}
+
+fn thinking_count(u:std.json.Value)->Option<u64> {
+    for key in ["reasoning_output_tokens","reasoning_tokens","thinking_tokens"] {
+        if field(u,key).as_u64() is .Some(n) {return .Some(n)}
+    }
+    field(field(u,"completion_tokens_details"),"reasoning_tokens").as_u64()
+}
+test "reported thinking only" {
+    assert thinking_count(parse("{\"reasoning_output_tokens\":12}"))==.Some(12)
+    assert thinking_count(parse("{\"output_tokens\":40}"))==.None
 }

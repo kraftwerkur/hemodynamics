@@ -63,7 +63,7 @@ fn observation(req:std.json.Value,body:std.json.Value,code:u64,ms:f64,first:Opti
     if !err.is_null() || code>=400 {error=.Some(if reason.is_empty() {"upstream error"} else {reason.clone()})}
     let when=if first is .Some(_) {first} else {field(body,"first_word_ms").as_f64()}
     let think=if field(details,"reasoning_tokens").is_null() {field(u,"reasoning_tokens")} else {field(details,"reasoning_tokens")}
-    Observation{id:id.clone(),messages_sha256:hash_text(canonical(field(req,"messages"))),model:field(req,"model").as_str(),version:field(body,"model").as_str(),
+    Observation{effort:field(req,"reasoning_effort").as_str(),id:id.clone(),messages_sha256:hash_text(canonical(field(req,"messages"))),model:field(req,"model").as_str(),version:field(body,"model").as_str(),
         settings_json:if settings.is_empty() {.None} else {.Some("{${std.text.join(settings,", ")}}")},
         tokens:total,input_tokens:inp,output_tokens:out,thinking_tokens:think.as_u64(),first_word_ms:when,latency_ms:ms,status:code,error:error,
         retries:field(body,"retries").as_u64(),bridge_retries:0,cost_estimate_usd:cost.amount,price_source:cost.source,price_date:cost.date,case_id:field(req,"case_id").as_str(),ask:field(req,"ask").as_u64()}
@@ -165,7 +165,7 @@ fn repeat40(args:Vec<str>)->str needs {std.sys.Fs,std.sys.Env,std.sys.Random,std
     std.sys.Fs.write_atomic("$dest/prices.json",prices)?
     let rates=parse(prices)
     let file="$dest/results.csv"
-    append_line(file,"case,question,reference,category,model,ask,answer,score,seconds,end_to_end_s,observation,input_tokens,output_tokens,version,cost_estimate_usd,price_date,price_source")?
+    append_line(file,"case,question,reference,category,model,ask,answer,score,seconds,end_to_end_s,observation,input_tokens,output_tokens,version,cost_estimate_usd,price_date,price_source,effort,thinking_tokens")?
     for n in 1..4 {
         for item in items {
             for model in ["claude-haiku-5-5","claude-opus-5-6","claude-sonnet-5-6","gpt-6-luna","gpt-6.3-astra"] {
@@ -191,7 +191,7 @@ fn repeat40(args:Vec<str>)->str needs {std.sys.Fs,std.sys.Env,std.sys.Random,std
                 let elapsed=if field(body,"seconds").is_number() {real(body,"seconds")} else {seconds}
                 let values:Vec<str>=[id,q,ref,cat,model.clone(),"$n",text,mark,"$elapsed","$seconds",uid]
                 let record=parse(data)
-                for k in ["input_tokens","output_tokens","version","cost_estimate_usd","price_date","price_source"] {values.push(maybe_text(field(record,k)))}
+                for k in ["input_tokens","output_tokens","version","cost_estimate_usd","price_date","price_source","effort","thinking_tokens"] {values.push(maybe_text(field(record,k)))}
                 append_line(file,csv_line(values))?
             }
         }

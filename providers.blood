@@ -119,6 +119,7 @@ fn url_turn(mut a:Attempt,entry:Connector,key:str,q:str,job:bool,ns:u64,fixture:
     let v=parse(raw)
     let u=field(v,"usage")
     a.returned_model=field(v,"model").as_str()
+    a.thinking_tokens=thinking_count(u)
     a.input_tokens=field(u,"prompt_tokens").as_u64()
     a.output_tokens=field(u,"completion_tokens").as_u64()
     let choices=field(v,"choices")
@@ -138,13 +139,13 @@ fn effort_check(mut a:Attempt,v:std.json.Value) {
         a.accepted_effort=echo.as_str()
         if a.accepted_effort!=.Some(a.requested_effort.clone()) {a.status="wrong_effort";a.answer=.None;return}
         a.effort_echoed=true
-    } else {a.accepted_effort=.Some(a.requested_effort.clone())}
+    } else if !a.effort_echoed {a.accepted_effort=.Some(a.requested_effort.clone())}
 }
 test "synthetic quota and exact effort matrix" {
     assert quota_gate(remaining("{\"planWeeklyLimit\":{\"percentRemaining\":19.99}}"))=="quota_stop"
     assert quota_gate(remaining("{\"planWeeklyLimit\":{\"percentRemaining\":20}}"))==""
     assert quota_gate(remaining("{}"))=="quota_unavailable"
-    assert family("hf:moonshotai/Kimi-K3.1-Pro","medium")==""
+    assert family("hf:moonshotai/Kimi-K3.1-Pro","ultra")==""
     assert family("hf:zai-org/GLM-4.7-Flash","none")=="synthetic"
 }
 fn http_fixture(mode:str)->str needs {std.sys.Stdio,std.sys.Env,std.sys.Clock} fails {std.sys.IoError} {
@@ -175,7 +176,7 @@ fn http_fixture(mode:str)->str needs {std.sys.Stdio,std.sys.Env,std.sys.Clock} f
     let effort=if mode=="effort" {"low"} else {"high"}
     let text=if mode=="leak" {"fixture-key-83846"} else {"answer"}
     let tools=if mode=="tool" {"[{}]"} else {"[]"}
-    "{\"model\":\"$model\",\"reasoning_effort\":\"$effort\",\"usage\":{\"prompt_tokens\":3,\"completion_tokens\":1},\"choices\":[{\"finish_reason\":\"stop\",\"message\":{\"role\":\"assistant\",\"tool_calls\":$tools,\"content\":\"$text\"}}]}"
+    "{\"model\":\"$model\",\"reasoning_effort\":\"$effort\",\"usage\":{\"prompt_tokens\":3,\"completion_tokens\":1,\"completion_tokens_details\":{\"reasoning_tokens\":0}},\"choices\":[{\"finish_reason\":\"stop\",\"message\":{\"role\":\"assistant\",\"tool_calls\":$tools,\"content\":\"$text\"}}]}"
 }
 fn synthetic_cases(root:str)->str needs {std.sys.Fs,std.sys.Process,std.sys.Env,std.sys.Clock} fails {std.sys.IoError} {
     for model in ["hf:zai-org/GLM-4.7-Flash","hf:moonshotai/Kimi-K3.1-Pro"] {
@@ -190,7 +191,7 @@ fn synthetic_cases(root:str)->str needs {std.sys.Fs,std.sys.Process,std.sys.Env,
             if sent.contains("fixture-key-83846") || before.contains("fixture-key-83846") {return "error: disclosure\n"}
             let a=parse(before)
             if val(a,"connector")!="url" || val(a,"status")!=want[i] {return "error: synthetic $i $sent"}
-            if i==0 && (val(a,"answer")!="answer" || val(a,"returned_model")!=model || val(a,"accepted_effort")!="high" || number(a,"input_tokens")!=3 || number(a,"output_tokens")!=1) {return "error: record\n"}
+            if i==0 && (field(a,"thinking_tokens").encode()!="0" || val(a,"answer")!="answer" || val(a,"returned_model")!=model || val(a,"accepted_effort")!="high" || number(a,"input_tokens")!=3 || number(a,"output_tokens")!=1) {return "error: record\n"}
             let again=one_attempt("synthetic",model,"high","fixture",path,true,false,"",1000000000,"good")?
             if !again.contains("already claimed") || read("$path/result.json")!=before {return "error: resend\n"}
         }

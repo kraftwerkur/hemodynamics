@@ -10,6 +10,8 @@ pub struct Case {
 
 @derive(std.Json)
 pub struct Answer {
+    effort: Option<str>
+    thinking_tokens: Option<u64>
     id: str
     output: str
     latency_ms: Option<f64>
@@ -42,7 +44,7 @@ pub fn details(r: Run) -> str {
         let metric = std.json.encode(r.cases[i].metric)
         let result = if r.scores[i].quality is .None { "unscored" } else { display(r.scores[i].quality) }
         let cost = display(r.answers[i].cost)
-        out.push("$id $metric $result cost=$cost\n")
+        out.push("$id $metric $result ${answer_stats(r.answers[i])} cost=$cost\n")
     }
     out
 }
@@ -146,4 +148,13 @@ pub fn main() -> u8 {
 
 test "empty inputs are invalid" {
     assert !aligned([], [])
+}
+
+fn thinking_text(x:Option<u64>)->str {
+    if x is .Some(n) {return "$n"}
+    "unknown"
+}
+fn answer_stats(a:Answer)->str {
+    let effort=a.effort ?? "unknown"
+    "effort=$effort thinking=${thinking_text(a.thinking_tokens)} time=${display(a.latency_ms)}ms"
 }

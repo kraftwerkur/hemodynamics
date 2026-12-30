@@ -217,7 +217,8 @@ fn imported(raw:str,rates:std.json.Value,aliases:bool)->str {
             let b=if out is .Some(o) {"$o"} else {"-"}
             let price_text=if cost.amount is .Some(x) {"USD $x"} else {"not measured"}
             let amount:Option<str>=if cost.amount is .Some(x) {.Some("$x")} else {.None}
-            points.push(Peak{id:display_id,case_id:id,ask:ask,prompt:col(r,"question"),expected:expected,reply:reply,status:status,duration:dur,end:ms,wrapped:why.starts_with("Right"),why:why,input_tokens:inp,output_tokens:out,cost_estimate_usd:amount,price_source:cost.source,price_date:cost.date,usage:"In $a  Out $b  Est. $price_text"})
+            let level=col(r,"effort")
+            points.push(Peak{effort:if level=="" {.None} else {.Some(level)},thinking_tokens:count_opt(col(r,"thinking_tokens")),id:display_id,case_id:id,ask:ask,prompt:col(r,"question"),expected:expected,reply:reply,status:status,duration:dur,end:ms,wrapped:why.starts_with("Right"),why:why,input_tokens:inp,output_tokens:out,cost_estimate_usd:amount,price_source:cost.source,price_date:cost.date,usage:"In $a  Out $b  Est. $price_text"})
         }
         let groups:Vec<Mark>=[]
         let avg=0.0

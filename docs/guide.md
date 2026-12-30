@@ -201,6 +201,24 @@ model, prompt and arm (job or puzzle). Set positive integer limits as in
 call per session and cannot exceed the sum of turn budgets. Each puzzle
 uses one turn. Missing and invalid schedules fail without sending anything.
 
+Set one top-level `"effort":"high"` for the entire schedule. A session may
+change it only in a schedule explicitly labeled `"comparison":"effort"`.
+Report each level separately. Unsupported levels for known models fail
+validation. The preview never dispatches a schedule.
+
+The same effort word does not guarantee the same amount of thinking across
+providers. Read the score alongside elapsed time and reported thinking tokens.
+Unknown, ? or null means unreported, never zero. Supply `effort` and
+`thinking_tokens` on imported trials, answers and CSV rows when available.
+
+For all six connection checks use `--effort high`, the same input and a
+300-second deadline. Both CLIs and the chat endpoint receive the same
+instruction text. Codex uses developer instructions, Claude and the URL
+use system instructions. Provider defaults for output limits, temperature,
+verbosity and hidden instructions can differ because the clients lack
+common controls. The Synthetic allowance check shares the 300 seconds.
+Windows gets five extra seconds for launcher cleanup only.
+
 Use `./hd ladder run --replay ROOT` with a private archive outside this repository.
 It checks the sealed inputs, reconstructs each payload hash from action history, and compares standalone turns with completed
 sessions. Submitted repairs are never executed. Job outcomes come from the
@@ -271,7 +289,7 @@ meter and omit reasoning_effort unless --effort LEVEL is supplied. They
 expect a non-streaming chat completion with the requested model ID. Missing
 token counts remain null.
 
-For built-in profiles the default effort is medium. The model table in
+For built-in profiles the default effort is high. The model table in
 providers.blood lists allowed values. Choose --effort LEVEL before approval.
 The two subscription clients take absolute executable paths. For the metered Synthetic URL preset
 use --client synthetic and one of the exact IDs below.

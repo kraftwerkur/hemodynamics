@@ -4,6 +4,8 @@ namespace evalbench
 // sandbox's output vector, compared here against the private fixture vector.
 @derive(std.Json)
 pub struct Trial {
+    effort: Option<str>
+    thinking_tokens: Option<u64>
     model: str
     id: str
     arm: str
@@ -24,6 +26,9 @@ pub struct Trial {
 
 @derive(std.Json)
 pub struct Verdict {
+    effort: str
+    thinking_tokens: Option<u64>
+    seconds: f64
     status: str
     score: Option<f64>
     objective: Option<u64>
@@ -89,7 +94,7 @@ fn letters(x:str) -> str {
 
 fn verdict(status:str) -> Verdict {
     let score:Option<f64> = if status=="excluded" {.None} else if status=="pass" {.Some(1.0)} else {.Some(0.0)}
-    Verdict {status:status.clone(),score:score,objective:.None,followed:false}
+    Verdict {effort:"unknown",thinking_tokens:.None,seconds:0.0,status:status.clone(),score:score,objective:.None,followed:false}
 }
 
 fn distance(a:u64,b:u64) -> u64 {
@@ -130,10 +135,17 @@ fn permutation(t:Trial,x:str) -> Verdict {
     }
     if t.id.starts_with("Tour-") {total+=a+b}
     let q=if total>=t.greedy {0.0} else {(t.greedy-total).to_f64()/(t.greedy-t.anchor).to_f64()}
-    Verdict {status:"legal",score:.Some(q),objective:.Some(total),followed:false}
+    Verdict {effort:"unknown",thinking_tokens:.None,seconds:0.0,status:"legal",score:.Some(q),objective:.Some(total),followed:false}
 }
 
 pub fn judge(t:Trial) -> Verdict {
+    let r=grade_trial(t)
+    r.effort=t.effort.clone() ?? "unknown"
+    r.thinking_tokens=t.thinking_tokens
+    r.seconds=t.elapsed
+    r
+}
+fn grade_trial(t:Trial) -> Verdict {
     if t.error=="deadline" {return verdict("budget")}
     if !t.error.is_empty() {return verdict("excluded")}
     let x=final_value(t.reply)

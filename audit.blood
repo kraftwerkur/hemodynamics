@@ -72,6 +72,8 @@ fn audit_archive(root:str)->str needs {std.sys.Fs,std.sys.Process} {
         let bad:u64=0
         let history:Vec<str>=[]
         let elapsed=0.0
+        let thinking:u64=0
+        let complete_usage=true
         let status=""
         if rows.len()<1 || rows.len()>if job {limits.turns} else {1} || field(r,"complete").encode()!="true" {return "error: turns $n\n"}
         for i in 0..rows.len() {
@@ -101,6 +103,7 @@ fn audit_archive(root:str)->str needs {std.sys.Fs,std.sys.Process} {
                 tokens+=sum
             }
             elapsed+=real(t,"seconds")
+            if thinking_count(t) is .Some(x) {thinking+=x} else {complete_usage=false}
             status=val(t,"error")
             if !status.is_empty() {continue}
             if elapsed>=deadline.to_f64() {status="budget";continue}
@@ -120,7 +123,7 @@ fn audit_archive(root:str)->str needs {std.sys.Fs,std.sys.Process} {
             } else {
                 let jobs:Vec<Vec<u64>>=std.json.decode(field(q,"rows").encode()) ?? []
                 if jobs.is_empty() {return "error: puzzle $n\n"}
-                let v=judge(Trial{model:"",id:id.clone(),arm:"optimize",prompt:"",reference:"",reply:reply,error:"",elapsed:elapsed,tokens:.None,repair:false,observed:"",target:"",jobs:jobs,greedy:number(q,"G"),anchor:number(q,"B"),bound:0})
+                let v=judge(Trial{effort:.Some(val(p,"requested_effort")),thinking_tokens:.None,model:"",id:id.clone(),arm:"optimize",prompt:"",reference:"",reply:reply,error:"",elapsed:elapsed,tokens:.None,repair:false,observed:"",target:"",jobs:jobs,greedy:number(q,"G"),anchor:number(q,"B"),bound:0})
                 status=v.status
                 let d=field(r,"detail")
                 if v.objective!=field(d,"objective").as_u64() || v.score!=field(d,"score").as_f64() {return "error: score $n\n"}
@@ -128,7 +131,9 @@ fn audit_archive(root:str)->str needs {std.sys.Fs,std.sys.Process} {
         }
         if bad!=number(r,"malformed_turns") || status!=val(r,"status") || std.f64.abs(elapsed-real(r,"seconds"))>0.000001 {return "error: session $n $status $bad $elapsed\n"}
         malformed+=bad
-        out.push("$n $status\n")
+        let count_text=if complete_usage {"$thinking"} else {"unknown"}
+        let level=val(p,"requested_effort")
+        out.push("$n $status effort=$level thinking=$count_text time=${elapsed}s\n")
     }
     out.push("$calls turns, $malformed malformed, $tokens known tokens, $unknown missing totals\n")
     out
