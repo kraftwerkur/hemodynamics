@@ -267,6 +267,12 @@ Use ./hd ask --client ABSOLUTE_PATH --model claude-haiku-5-5 QUESTION_FILE RECOR
 to preview the question. Only a final --approved-cli-run enables one attempt.
 Choose a new private record directory. Its creation claims the attempt even
 on failure. Inspect result.json before taking further action. No automatic retries.
+Rejected records include a fixed refusal_reason code without the raw reply.
+For offline checks use `./hd ask-replay MODEL FILE EXPECTED_ANSWER`. It reads
+a saved CLI reply and reports a match and thinking count without sending.
+
+Input tokens include instructions and other text added by each command-line
+client. Input totals across connections cannot be compared directly.
 The HTTP bridge is separate and requires a compatible chat completions service
 you supply. Set HD_UPSTREAM to a trusted numeric IP:port.
 

@@ -123,6 +123,7 @@ pub fn main() -> u8 {
         let out = if args.len()>0 && args[0]=="ask" {ask(args) ?? "error: check claim and files\n"}
         else if args.len()==2 && args[0]=="ladder" && args[1]=="self-test" {self_check() ?? "error: offline test failed\n"}
         else if args.len()==4 && args[0]=="ladder" && args[1]=="limits" {meter_pair(args[2],args[3],false) ?? "error: unavailable usage\n"}
+        else if args.len()==4 && args[0]=="ask-replay" {replay_reply(args[1],args[2],args[3])}
         else if args.len()==1 && args[0]=="ask-check" {ask_check() ?? "error: check\n"}
         else if args.len()==2 && args[0]=="http-fixture" {http_fixture(args[1]) ?? "error: fixture\n"}
         else if args.len()>2 && args[0]=="ask-fixture" {ask_fixture(args) ?? "error: fixture\n"}

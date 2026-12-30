@@ -126,7 +126,8 @@ fn url_turn(mut a:Attempt,entry:Connector,key:str,q:str,job:bool,ns:u64,fixture:
     let c=choices.at(0) ?? .Null
     let m=field(c,"message")
     a.status="invalid_reply"
-    if val(v,"model")=="" || !field(v,"error").is_null() || choices.len()!=1 || val(c,"finish_reason")!="stop" || val(m,"role")!="assistant" || !empty_activity(field(m,"tool_calls")) || !field(m,"function_call").is_null() || val(m,"content").trim()=="" {return}
+    if !empty_activity(field(m,"tool_calls")) || !field(m,"function_call").is_null() {a.refusal_reason=.Some("tool_activity");return}
+    if val(v,"model")=="" || !field(v,"error").is_null() || choices.len()!=1 || val(c,"finish_reason")!="stop" || val(m,"role")!="assistant" || val(m,"content").trim()=="" {return}
     if val(v,"model")!=a.requested_model && val(v,"model")!=entry.alias {a.status="wrong_model";return}
     a.answer=field(m,"content").as_str()
     a.status="ok"

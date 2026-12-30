@@ -1,7 +1,7 @@
 namespace evalbench
 @derive(std.Json)
 struct Attempt {
-    connector:str,
+    connector:str, refusal_reason:Option<str>,
     requested_effort:str, accepted_effort:Option<str>, effort_echoed:bool,
     requested_model:str, returned_model:Option<str>, status:str, answer:Option<str>,
     thinking_tokens:Option<u64>, input_tokens:Option<u64>, output_tokens:Option<u64>, cached:Option<u64>,
@@ -27,9 +27,9 @@ fn interpret(mut record:Attempt,raw:str,astra:bool) {
     record.cache_write=field(u,"cache_creation_input_tokens").as_u64()
     if record.returned_model is .Some(name) && name!=record.requested_model {record.status="wrong_model";return}
     record.status="invalid_reply"
-    if checked_message(raw,astra,record.requested_model) is .Some(text) && !text.trim().is_empty() {
-        record.answer=.Some(text.clone());record.status="ok"
-    }
+    let checked=checked_message(raw,astra,record.requested_model)
+    if checked.answer is .Some(text) {record.answer=.Some(text.clone());record.status="ok"}
+    else {record.refusal_reason=.Some(checked.reason.clone())}
 }
 fn windows_name(path:str)->str {
     if !path.starts_with("/mnt/") || path.len()<8 || path.byte(6)!=47 {return ""}
@@ -82,7 +82,7 @@ fn dispatch_question(entry:Connector,model:str,effort:str,q:str,dir:str,approved
     if windows && (windows_name(tmp)=="" || windows_name(exe)=="") {return "error: use mounted drive paths and HD_WINDOWS_TEMP\n"}
     std.sys.Fs.create_dir_mode(dir,448)?
     let cwd=std.test.TempDir.new_in(if windows {tmp.clone()} else {"/var/tmp"},"hd-empty-")?
-    let a=Attempt{connector:entry.kind.clone(),requested_effort:effort.clone(),accepted_effort:.None,effort_echoed:false,requested_model:model.clone(),returned_model:.None,status:"client_error",answer:.None,thinking_tokens:.None,input_tokens:.None,output_tokens:.None,cached:.None,cache_write:.None,elapsed_ms:0,question_sha256:hash_text(q)}
+    let a=new_attempt(entry.kind,model,effort,q)
     let start=std.sys.Clock.now()
     try {
         if url {url_turn(mut a,entry,key,q,job,ns,fake)?} else if std.sys.Fs.list(cwd.path())?.is_empty() {
@@ -96,6 +96,7 @@ fn dispatch_question(entry:Connector,model:str,effort:str,q:str,dir:str,approved
     } catch {e=>{a.status=if e.kind==.TimedOut {"timeout"} else {"client_error"}}}
     a.elapsed_ms=(std.sys.Clock.now()-start)/1000000
     std.test.TempDir.close_quiet(move cwd)
+    set_reason(mut a)
     let encoded=std.json.encode(a)
     if key!="" && encoded.contains(key) {return "error: sensitive response suppressed\n"}
     std.sys.Fs.write_atomic("$dir/result.json",encoded)?
@@ -142,6 +143,18 @@ fn ask_fixture(args:Vec<str>)->str needs {std.sys.Stdio,std.sys.Clock,std.sys.Fs
     if args[1]=="timeout" {std.sys.Clock.sleep(std.time.Duration{ns:1500000000})}
     if args[1]=="crash" {return "error: crash\n"}
     if args[1]=="bad" {return "{"}
+    if args[1]=="extra" {
+        if astra {return reply.replace("\"severity\":\"warning\",","")}
+        let entry=fixture_iteration()
+        return reply.replace(entry,"$entry,$entry")
+    }
+    if args[1]=="changed" {
+        let warning=warning_event()
+        let start="{\"type\":\"turn.started\"}\n"
+        if astra {return reply.replace("$warning$start","$start$warning")}
+        let entry=fixture_iteration()
+        return reply.replace(entry,entry.replace(":3",":4"))
+    }
     if args[1]=="tool" {return if astra {reply.replace("agent_message","command_execution")} else {reply.replace("\"spawned\":0","\"spawned\":1")}}
     if args[1]=="effort" {return if astra {reply.replace("\"turn.completed\"","\"turn.completed\",\"effort\":\"low\"")} else {reply.replace("\"subtype\"","\"effort\":\"low\",\"subtype\"")}}
     if args[1]=="wrong" {return if astra {reply.replace("\"turn.completed\"","\"turn.completed\",\"model\":\"wrong\"")} else {reply.replace("claude-haiku-5-5","wrong").replace("claude-opus-5-6","wrong")}}
@@ -150,8 +163,8 @@ fn ask_fixture(args:Vec<str>)->str needs {std.sys.Stdio,std.sys.Clock,std.sys.Fs
 fn scenarios(root:str)->str needs {std.sys.Fs,std.sys.Process,std.sys.Env,std.sys.Clock} fails {std.sys.IoError} {
     let exe=std.sys.Process.self_path()?
     for model in ["claude-haiku-5-5","gpt-6.3-astra","claude-opus-5-6","gpt-6-luna"] {
-        let modes=["good","tool","crash","timeout","bad","wrong","effort"]
-        let want=["ok","invalid_reply","client_error","timeout","invalid_reply","wrong_model","wrong_effort"]
+        let modes=["good","tool","crash","timeout","bad","wrong","effort","extra","changed"]
+        let want=["ok","invalid_reply","client_error","timeout","invalid_reply","wrong_model","wrong_effort","invalid_reply","invalid_reply"]
         for i in 0..modes.len() {
             let path="$root/$model-$i"
             let dry=one_attempt(exe,model,"high","fixture",path,false,false,"catalog",1000000000,modes[i])?
@@ -160,6 +173,12 @@ fn scenarios(root:str)->str needs {std.sys.Fs,std.sys.Process,std.sys.Env,std.sy
             let before=read("$path/result.json")
             let a=parse(before)
             if val(a,"connector")!="cli" || val(a,"status")!=want[i] {return "error: $model $i $sent"}
+            let expected_thinking=if model.starts_with("claude") {"1"} else {"0"}
+            if i==0 && (field(a,"thinking_tokens").encode()!=expected_thinking || !field(a,"refusal_reason").is_null()) {return "error: usage record\n"}
+            let mismatch=if model.starts_with("claude") {"iterations"} else {"event_order"}
+            let reasons=["","tool_activity","client_error","timeout","bad_json","model_mismatch","effort_mismatch",mismatch.clone(),mismatch.clone()]
+            if i!=0 && !field(a,"answer").is_null() {return "error: refused answer retained\n"}
+            if i!=0 && val(a,"refusal_reason")!=reasons[i] {return "error: reason $i\n"}
             if i==0 && (val(a,"requested_effort")!="high" || val(a,"accepted_effort")!="high" || val(a,"answer")!="answer" || number(a,"input_tokens")!=3 || number(a,"output_tokens")!=1) {return "error: record\n"}
             let again=one_attempt(exe,model,"high","fixture",path,true,false,"catalog",1000000000,"good")?
             if !again.contains("already claimed") || read("$path/result.json")!=before {return "error: resend\n"}
@@ -178,9 +197,32 @@ fn thinking_count(u:std.json.Value)->Option<u64> {
     for key in ["reasoning_output_tokens","reasoning_tokens","thinking_tokens"] {
         if field(u,key).as_u64() is .Some(n) {return .Some(n)}
     }
+    if field(field(u,"output_tokens_details"),"thinking_tokens").as_u64() is .Some(n) {return .Some(n)}
     field(field(u,"completion_tokens_details"),"reasoning_tokens").as_u64()
 }
 test "reported thinking only" {
     assert thinking_count(parse("{\"reasoning_output_tokens\":12}"))==.Some(12)
     assert thinking_count(parse("{\"output_tokens\":40}"))==.None
+}
+
+fn set_reason(mut a:Attempt) {
+    if a.status=="ok" || a.refusal_reason is .Some(_) {return}
+    if a.status=="wrong_model" {a.refusal_reason=.Some("model_mismatch")}
+    else if a.status=="wrong_effort" {a.refusal_reason=.Some("effort_mismatch")}
+    else if a.status=="invalid_reply" {a.refusal_reason=.Some("reply_shape")}
+    else {a.refusal_reason=.Some(a.status.clone())}
+}
+fn replay_reply(model:str,path:str,expected:str)->str needs {std.sys.Fs} {
+    let profile=family(model,default_effort())
+    if profile!="codex" && profile!="claude" {return "error: unknown CLI profile\n"}
+    let a=new_attempt("cli",model,default_effort(),"")
+    interpret(mut a,read(path),profile=="codex")
+    set_reason(mut a)
+    if a.refusal_reason is .Some(reason) {return "error: $reason\n"}
+    if a.answer!=.Some(expected.clone()) {return "error: answer_mismatch\n"}
+    let count=thinking_text(a.thinking_tokens)
+    "Matched expected answer. Thinking tokens: $count\n"
+}
+fn new_attempt(kind:str,model:str,effort:str,q:str)->Attempt {
+    Attempt{refusal_reason:.None,connector:kind.clone(),requested_effort:effort.clone(),accepted_effort:.None,effort_echoed:false,requested_model:model.clone(),returned_model:.None,status:"client_error",answer:.None,thinking_tokens:.None,input_tokens:.None,output_tokens:.None,cached:.None,cache_write:.None,elapsed_ms:0,question_sha256:hash_text(q)}
 }

@@ -34,58 +34,6 @@ fn empty_activity(v:std.json.Value)->bool {
     }
     v.is_null() || v.encode()=="0" || v.encode()=="false" || v.encode()=="[]"
 }
-fn safe_message(raw:str,astra:bool)->Option<str> {
-    checked_message(raw,astra,"claude-haiku-5-5")
-}
-fn checked_message(raw:str,astra:bool,model:str)->Option<str> {
-    if astra {
-        let lines=raw.trim().split("\n")
-        if lines.len()<4 {return .None}
-        let answer:Option<str>=.None
-        for i in 0..lines.len() {
-            let e=parse(lines[i])
-            let kind=val(e,"type")
-            let item=field(e,"item")
-            if i<2 || i+1==lines.len() {
-                let expected=if i==0 {"thread.started"} else if i==1 {"turn.started"} else {"turn.completed"}
-                if kind!=expected || !item.is_null() {return .None}
-                if i+1==lines.len() {
-                    for k in ["input_tokens","output_tokens","cached_input_tokens","reasoning_output_tokens"] {
-                        if field(field(e,"usage"),k).as_u64() is .None {return .None}
-                    }
-                }
-            } else {
-                if kind!="item.started" && kind!="item.updated" && kind!="item.completed" {return .None}
-                let t=val(item,"type")
-                if t!="agent_message" && t!="reasoning" {return .None}
-                if kind=="item.completed" && t=="agent_message" {
-                    answer=field(item,"text").as_str()
-                    if answer is .None {return .None}
-                }
-            }
-        }
-        return answer
-    }
-    let v=parse(raw)
-    if val(v,"type")!="result" || val(v,"subtype")!="success" || field(v,"is_error").encode()!="false" || number(v,"num_turns")!=1 || field(v,"permission_denials").encode()!="[]" {return .None}
-    if val(v,"stop_reason")!="end_turn" && val(v,"stop_reason")!="stop_sequence" {return .None}
-    let u=field(v,"usage")
-    let server=field(u,"server_tool_use")
-    let helpers=field(v,"subagent_stats")
-    if field(server,"web_search_requests").encode()!="0" || field(server,"web_fetch_requests").encode()!="0" || field(helpers,"spawned").encode()!="0" || !empty_activity(server) || !empty_activity(helpers) {return .None}
-    if !empty_activity(field(u,"iterations")) {return .None}
-    for name in ["queued_turn_count","tool_use","tool_calls"] {if !empty_activity(field(v,name)) {return .None}}
-    for k in ["input_tokens","output_tokens","cache_read_input_tokens","cache_creation_input_tokens"] {if field(u,k).as_u64() is .None {return .None}}
-    let usage=field(v,"modelUsage")
-    let info=field(usage,model)
-    if usage.len()!=1 || field(info,"webSearchRequests").encode()!="0" || (!field(info,"canonicalModel").is_null() && val(info,"canonicalModel")!=model) {return .None}
-    field(v,"result").as_str()
-}
-fn envelope(astra:bool,answer:str)->str {
-    let text=std.json.encode(answer)
-    if astra {return "{\"type\":\"thread.started\"}\n{\"type\":\"turn.started\"}\n{\"type\":\"item.completed\",\"item\":{\"type\":\"agent_message\",\"text\":$text}}\n{\"type\":\"turn.completed\",\"usage\":{\"input_tokens\":3,\"output_tokens\":1,\"cached_input_tokens\":0,\"reasoning_output_tokens\":0}}\n"}
-    "{\"type\":\"result\",\"subtype\":\"success\",\"is_error\":false,\"num_turns\":1,\"permission_denials\":[],\"stop_reason\":\"end_turn\",\"usage\":{\"input_tokens\":3,\"output_tokens\":1,\"cache_read_input_tokens\":0,\"cache_creation_input_tokens\":0,\"server_tool_use\":{\"web_search_requests\":0,\"web_fetch_requests\":0}},\"subagent_stats\":{\"spawned\":0},\"modelUsage\":{\"claude-haiku-5-5\":{\"webSearchRequests\":0}},\"result\":$text}"
-}
 test "subscription envelope rejects active tools and unexpected agents" {
     for astra in [true,false] {
         let normal=envelope(astra,"ok")
@@ -95,4 +43,110 @@ test "subscription envelope rejects active tools and unexpected agents" {
         let flags=client_flags(astra,true,"catalog")
         assert flags.contains("high")
     }
+}
+
+struct Checked { answer:Option<str>, reason:str }
+fn refused(code:str)->Checked {Checked{answer:.None,reason:code.clone()}}
+fn accepted(text:Option<str>)->Checked {
+    if text is .Some(s) && !s.trim().is_empty() {return Checked{answer:.Some(s.clone()),reason:""}}
+    refused("missing_answer")
+}
+fn safe_message(raw:str,astra:bool)->Option<str> {
+    checked_message(raw,astra,"claude-haiku-5-5").answer
+}
+fn checked_message(raw:str,astra:bool,model:str)->Checked {
+    if astra {
+        let lines=raw.trim().split("\n")
+        let started=false
+        let answer:Option<str>=.None
+        for i in 0..lines.len() {
+            let e=parse(lines[i])
+            if e.is_null() {return refused("bad_json")}
+            let kind=val(e,"type")
+            let item=field(e,"item")
+            if i==0 {
+                if kind!="thread.started" || !item.is_null() {return refused("event_order")}
+            } else if !started {
+                if kind=="item.completed" && val(item,"type")=="error" && val(item,"severity")=="warning" {continue}
+                if kind!="turn.started" || !item.is_null() {return refused("event_order")}
+                started=true
+            } else if i+1==lines.len() {
+                if kind!="turn.completed" || !item.is_null() {return refused("event_order")}
+                for k in ["input_tokens","output_tokens","cached_input_tokens","reasoning_output_tokens"] {
+                    if field(field(e,"usage"),k).as_u64() is .None {return refused("usage")}
+                }
+                return accepted(answer)
+            } else {
+                if kind!="item.started" && kind!="item.updated" && kind!="item.completed" {return refused("event_order")}
+                let t=val(item,"type")
+                if t=="error" {return refused("event_order")}
+                if t!="agent_message" && t!="reasoning" {return refused("tool_activity")}
+                if kind=="item.completed" && t=="agent_message" {
+                    answer=field(item,"text").as_str()
+                    if answer is .None {return refused("missing_answer")}
+                }
+            }
+        }
+        return refused("event_order")
+    }
+    let v=parse(raw)
+    if v.is_null() {return refused("bad_json")}
+    if val(v,"type")!="result" || val(v,"subtype")!="success" || field(v,"is_error").encode()!="false" || number(v,"num_turns")!=1 {return refused("turn_status")}
+    if field(v,"permission_denials").encode()!="[]" {return refused("tool_activity")}
+    if val(v,"stop_reason")!="end_turn" && val(v,"stop_reason")!="stop_sequence" {return refused("stop_reason")}
+    let u=field(v,"usage")
+    let server=field(u,"server_tool_use")
+    let helpers=field(v,"subagent_stats")
+    if field(server,"web_search_requests").encode()!="0" || field(server,"web_fetch_requests").encode()!="0" || field(helpers,"spawned").encode()!="0" || !empty_activity(server) || !empty_activity(helpers) {return refused("tool_activity")}
+    for name in ["queued_turn_count","tool_use","tool_calls"] {if !empty_activity(field(v,name)) {return refused("tool_activity")}}
+    let counts=["input_tokens","output_tokens","cache_read_input_tokens","cache_creation_input_tokens"]
+    for k in counts {if field(u,k).as_u64() is .None {return refused("usage")}}
+    let iterations=field(u,"iterations")
+    if !iterations.is_null() && iterations.encode()!="[]" {
+        let entry=iterations.at(0) ?? .Null
+        if !iterations.is_array() || iterations.len()!=1 || val(entry,"type")!="message" {return refused("iterations")}
+        for k in counts {if field(entry,k)!=field(u,k) {return refused("iterations")}}
+        if !field(entry,"cache_creation").is_null() {
+            for key in ["ephemeral_5m_input_tokens","ephemeral_1h_input_tokens"] {
+                if field(field(entry,"cache_creation"),key)!=field(field(u,"cache_creation"),key) {return refused("iterations")}
+            }
+        }
+        for k in ["server_tool_use","tool_use","tool_calls"] {if !empty_activity(field(entry,k)) {return refused("tool_activity")}}
+    }
+    let usage=field(v,"modelUsage")
+    let info=field(usage,model)
+    if usage.len()!=1 || info.is_null() || (!field(info,"canonicalModel").is_null() && val(info,"canonicalModel")!=model) {return refused("model_mismatch")}
+    if field(info,"webSearchRequests").encode()!="0" {return refused("tool_activity")}
+    accepted(field(v,"result").as_str())
+}
+fn warning_event()->str {
+    "{\"type\":\"item.completed\",\"item\":{\"type\":\"error\",\"severity\":\"warning\",\"message\":\"fixture warning\"}}\n"
+}
+fn fixture_iteration()->str {
+    r#"{"type":"message","input_tokens":3,"output_tokens":1,"cache_read_input_tokens":0,"cache_creation_input_tokens":0}"#
+}
+fn envelope(astra:bool,answer:str)->str {
+    let text=std.json.encode(answer)
+    let warning=warning_event()
+    if astra {return "{\"type\":\"thread.started\"}\n$warning{\"type\":\"turn.started\"}\n{\"type\":\"item.completed\",\"item\":{\"type\":\"agent_message\",\"text\":$text,\"phase\":\"final_answer\"}}\n{\"type\":\"turn.completed\",\"usage\":{\"input_tokens\":3,\"output_tokens\":1,\"cached_input_tokens\":0,\"reasoning_output_tokens\":0}}\n"}
+    let entry=fixture_iteration()
+    "{\"type\":\"result\",\"subtype\":\"success\",\"is_error\":false,\"num_turns\":1,\"permission_denials\":[],\"stop_reason\":\"end_turn\",\"usage\":{\"iterations\":[$entry],\"output_tokens_details\":{\"thinking_tokens\":1},\"input_tokens\":3,\"output_tokens\":1,\"cache_read_input_tokens\":0,\"cache_creation_input_tokens\":0,\"server_tool_use\":{\"web_search_requests\":0,\"web_fetch_requests\":0}},\"subagent_stats\":{\"spawned\":0},\"modelUsage\":{\"claude-haiku-5-5\":{\"webSearchRequests\":0}},\"result\":$text}"
+}
+test "iteration must be one matching message or legacy empty" {
+    let raw=envelope(false,"ok")
+    let entry=fixture_iteration()
+    assert safe_message(raw.replace(entry,""),false)==.Some("ok")
+    for bad in ["$entry,$entry",entry.replace("message","tool"),entry.replace(":3",":4"),entry.replace(":1",":2"),entry.replace(":0",":2")] {
+        assert checked_message(raw.replace(entry,bad),false,"claude-haiku-5-5").reason=="iterations"
+    }
+}
+test "only completed warning notices before turn start are ignored" {
+    let raw=envelope(true,"ok")
+    let warning=warning_event()
+    let start="{\"type\":\"turn.started\"}\n"
+    assert safe_message(raw.replace(warning,""),true)==.Some("ok")
+    for bad in [raw.replace("\"severity\":\"warning\",",""),raw.replace("warning","fatal"),raw.replace("$warning$start","$start$warning"),raw.replace(warning,warning.replace("item.completed","item.started"))] {
+        assert checked_message(bad,true,"").reason=="event_order"
+    }
+    assert safe_message(raw.replace("agent_message","reasoning"),true) is .None
 }
