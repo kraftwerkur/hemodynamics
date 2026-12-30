@@ -22,7 +22,10 @@ Token counts include input, output, total and reported reasoning tokens.
 Reasoning is part of output and is never priced twice. For a streamed response
 first_word_ms is elapsed time to the first nonblank content fragment at the
 bridge. For buffered JSON it requires explicit upstream first_word_ms.
-The bridge still buffers before replying. Unknowns stay null.
+Each upstream read is forwarded immediately as HTTP/1.1 chunks. The bridge
+keeps a copy for usage accounting. If upstream framing breaks after headers
+have gone out, the bridge closes without the final chunk and records a 502.
+Clients must reject incomplete responses. Unknown values stay null.
 
 Optional HD_PRICES points to a local JSON object keyed by exact returned
 model identifier. Supply input_per_million and output_per_million in USD

@@ -124,6 +124,7 @@ pub fn main() -> u8 {
             let reply=fake_peer(args[1]) ?? "error: fake failure"
             if reply.starts_with("error:") {reply} else {envelope(args[2]=="exec",reply)}
         }
+        else if args.len()==2 && args[0]=="fake-reader" {fake_reader(args[1]) ?? "error: reader\n"}
         else if args.len()==1 && args[0]=="fake-http" {fake_http() ?? "error: server\n"}
         else if args.len()==1 && args[0]=="wire-check" {wire_check() ?? "error: wire\n"}
         else if args.len()==2 && args[0]=="fake-peer" {fake_peer(args[1]) ?? "error: fixture failed"}

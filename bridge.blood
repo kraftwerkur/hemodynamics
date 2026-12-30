@@ -70,8 +70,7 @@ fn observation(req:std.json.Value,body:std.json.Value,code:u64,ms:f64,first:Opti
 }
 struct Wire {code:u64,raw:str,first:Option<f64>}
 fn unavailable()->Wire {Wire{code:502,raw:"{\"error\":{\"code\":\"bridge_transport\"}}",first:.None}}
-fn exchange(fd:std.os.Fd,payload:str)->Wire needs {std.sys.Net,std.sys.Clock} fails {std.sys.IoError} {
-    let start=std.sys.Clock.now()
+fn exchange(fd:std.os.Fd,payload:str,client:std.os.Fd,relay:bool,mut sent:bool,start:u64)->Wire needs {std.sys.Net,std.sys.Clock} fails {std.sys.IoError} {
     std.sys.Net.send(fd,"POST /v1/chat/completions HTTP/1.1\r\nHost: 127.0.0.1:18379\r\nContent-Type: application/json\r\nConnection: close\r\nContent-Length: ${payload.len()}\r\n\r\n$payload")?
     std.sys.Net.set_nonblocking(fd,true)?
     let b=std.bytes.Bytes.new()
@@ -81,7 +80,7 @@ fn exchange(fd:std.os.Fd,payload:str)->Wire needs {std.sys.Net,std.sys.Clock} fa
     while total<67108864 && std.sys.Clock.now()-last<210000000000 {
         b.clear()
         try {
-            if std.sys.Net.recv_upto(fd,mut b,65536)?==0 {return finish(d)}
+            if std.sys.Net.recv_upto(fd,mut b,65536)?==0 {break}
         } catch {e=>{
             if e.kind!=.WouldBlock {fail e}
             std.sys.Clock.sleep(std.time.Duration{ns:1000000})
@@ -89,18 +88,45 @@ fn exchange(fd:std.os.Fd,payload:str)->Wire needs {std.sys.Net,std.sys.Clock} fa
         }}
         last=std.sys.Clock.now()
         total+=b.len()
+        let from=d.body.len()
         feed(mut d,b,(last-start).to_f64()/1000000.0)
-        if d.state>=8 {return finish(d)}
+        if d.state==9 {break}
+        if relay && d.state!=0 {
+            if !sent {
+                sent=true
+                let mime=if d.event_stream {"text/event-stream"} else {"application/json"}
+                std.sys.Net.send(client,"HTTP/1.1 ${d.code} Response\r\nContent-Type: $mime\r\nTransfer-Encoding: chunked\r\nConnection: close\r\n\r\n")?
+            }
+            if d.body.len()>from {
+                let hex=""
+                std.text.push_hex_u64(mut hex,d.body.len()-from,1)
+                std.sys.Net.send(client,"$hex\r\n")?
+                std.sys.Net.send(client,d.body.view_range(from,d.body.len()))?
+                std.sys.Net.send(client,"\r\n")?
+            }
+        }
+        if d.state==8 {break}
+        if total>=67108864 {return unavailable()}
     }
-    unavailable()
+    if std.sys.Clock.now()-last>=210000000000 {return unavailable()}
+    let w=finish(d)
+    w.first=d.first
+    if relay && (d.state==8 || d.state==7) && w.raw.len()==d.body.len() && w.code==d.code {
+        std.sys.Net.send(client,"0\r\n\r\n")?
+    }
+    w
 }
 fn forward(payload:str)->Wire needs {std.sys.Net,std.sys.Clock} fails {std.sys.IoError,std.Malformed} {
-    forward_to(payload,"18379")?
+    let fd=std.sys.Net.connect(std.sys.SocketAddr.parse("127.0.0.1:18379")?,.Some(std.os.Timespec{sec:10,nsec:0}))?
+    let sent=false
+    let w=exchange(fd,payload,fd,false,mut sent,std.sys.Clock.now()) ?? unavailable()
+    std.sys.Net.close(move fd)?
+    w
 }
-fn forward_to(payload:str,port:str)->Wire needs {std.sys.Net,std.sys.Clock} fails {std.sys.IoError,std.Malformed} {
+fn forward_to(payload:str,port:str,client:std.os.Fd,mut sent:bool,start:u64)->Wire needs {std.sys.Net,std.sys.Clock} fails {std.sys.IoError,std.Malformed} {
     let addr=std.sys.SocketAddr.parse("127.0.0.1:$port")?
     let fd=std.sys.Net.connect(addr,.Some(std.os.Timespec{sec:10,nsec:0}))?
-    let w=exchange(fd,payload) ?? unavailable()
+    let w=exchange(fd,payload,client,true,mut sent,start) ?? unavailable()
     std.sys.Net.close(move fd)?
     w
 }
@@ -208,12 +234,14 @@ fn serve_one(client:std.os.Fd,path:str,rates:std.json.Value,port:str)->str needs
     if !request.is_object() {return "error: invalid POST\n"}
     let id=std.Uuid.v4()?.text()
     let start=std.sys.Clock.now()
-    let w=forward_to(payload,port) ?? unavailable()
+    let sent=false
+    let w=forward_to(payload,port,client,mut sent,start) ?? unavailable()
     let elapsed=(std.sys.Clock.now()-start).to_f64()/1000000.0
     let row=observation(request,body_of(w.raw),w.code,elapsed,w.first,rates,id)
     append_line(path,std.json.encode(row))?
-    let mime=if w.raw.starts_with("data:") {"text/event-stream"} else {"application/json"}
-    std.sys.Net.send(client,"HTTP/1.0 ${w.code} Response\r\nContent-Type: $mime\r\nContent-Length: ${w.raw.len()}\r\n\r\n${w.raw}")?
+    if !sent {
+        std.sys.Net.send(client,"HTTP/1.0 ${w.code} Response\r\nContent-Type: application/json\r\nContent-Length: ${w.raw.len()}\r\n\r\n${w.raw}")?
+    }
     "One attempt recorded.\n"
 }
 fn proxy(args:Vec<str>)->str needs {std.sys.Net,std.sys.Clock,std.sys.Fs,std.sys.Random,std.sys.Stdio,std.sys.Env} fails {std.sys.IoError,std.Malformed} {
