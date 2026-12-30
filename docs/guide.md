@@ -258,9 +258,22 @@ on the Windows drive. Supply both paths in /mnt/c/... form. The launcher
 applies a Windows environment allowlist and converts the client path.
 Test with ./hd ask --version ABSOLUTE_PATH. Use ./hd ask-check for fakes.
 
-Choose an effort with --effort LEVEL before the final approval flag.
-The default is medium. The model table in providers.blood lists allowed values.
-The two subscription clients take absolute executable paths. For Synthetic
+Each result identifies its connector as `cli` or `url`. Both use the same
+approval, claim, deadline and record rules. Neither requires the bridge.
+
+    ./hd ask --url http://127.0.0.1:8080/v1 --model local-id question.txt local-record
+    ./hd ask --url https://example.invalid/v1 --model hosted-id question.txt hosted-record --key-env SERVICE_TOKEN
+
+Supply the base URL without /chat/completions. Plain HTTP is limited to
+loopback. Use a trusted endpoint. Give only the environment variable name.
+Omit --key-env to send no authorization header. Custom URLs have no allowance
+meter and omit reasoning_effort unless --effort LEVEL is supplied. They
+expect a non-streaming chat completion with the requested model ID. Missing
+token counts remain null.
+
+For built-in profiles the default effort is medium. The model table in
+providers.blood lists allowed values. Choose --effort LEVEL before approval.
+The two subscription clients take absolute executable paths. For the metered Synthetic URL preset
 use --client synthetic and one of the exact IDs below.
 
 * hf:zai-org/GLM-4.7-Flash supports none, low, medium and high.

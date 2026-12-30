@@ -2,13 +2,13 @@ namespace evalbench
 // Shared by direct dispatch and offline peers.
 // No live schedule or private question is distributed with the evaluator.
 fn client_flags(astra:bool,job:bool,catalog:str)->Vec<str> {
-    model_flags(if astra {"gpt-6.3-astra"} else {"claude-haiku-5-5"},"medium",job,catalog)
+    model_flags(if astra {"codex"} else {"claude"},if astra {"gpt-6.3-astra"} else {"claude-haiku-5-5"},"medium",job,catalog)
 }
 fn question_system(job:bool)->str {
     if job {"Reply with one action as plain JSON text. The test program executes it. No tools are needed."} else {"Answer only the supplied question. Do not use tools."}
 }
-fn model_flags(model:str,effort:str,job:bool,catalog:str)->Vec<str> {
-    let astra=family(model,effort)=="gpt"
+fn model_flags(profile:str,model:str,effort:str,job:bool,catalog:str)->Vec<str> {
+    let astra=profile=="codex"
     let system=question_system(job)
     if !astra {
         return ["-p","--model",model.clone(),"--effort",effort.clone(),"--tools","","--strict-mcp-config","--setting-sources","","--no-session-persistence","--system-prompt",system,"--output-format","json"]

@@ -1,6 +1,7 @@
 namespace evalbench
 @derive(std.Json)
 struct Attempt {
+    connector:str,
     requested_effort:str, accepted_effort:Option<str>, effort_echoed:bool,
     requested_model:str, returned_model:Option<str>, status:str, answer:Option<str>,
     input_tokens:Option<u64>, output_tokens:Option<u64>, cached:Option<u64>,
@@ -56,33 +57,38 @@ fn run_clean(exe:str,flags:Vec<str>,payload:str,cwd:str,ns:u64)->std.sys.Output 
     send(cmd,payload)?
 }
 fn one_attempt(exe:str,model:str,effort:str,q:str,dir:str,approved:bool,job:bool,catalog:str,ns:u64,fake:str)->str needs {std.sys.Fs,std.sys.Process,std.sys.Env,std.sys.Clock} fails {std.sys.IoError} {
-    let route=family(model,effort)
-    let astra=route=="gpt"
-    let syn=route=="synthetic"
-    if route=="" {return "error: unsupported model or effort\n"}
-    if q.trim()=="" || q.len()>131072 || ns==0 || (syn && exe!="synthetic") || (!syn && !exe.starts_with("/")) {return "error: invalid input\n"}
-    if !approved {return "Dry run. $model, $effort, no tools. Zero requests.\n$q\n"}
+    dispatch_question(configured(exe,model,effort),model,effort,q,dir,approved,job,catalog,ns,fake)?
+}
+fn dispatch_question(entry:Connector,model:str,effort:str,q:str,dir:str,approved:bool,job:bool,catalog:str,ns:u64,fake:str)->str needs {std.sys.Fs,std.sys.Process,std.sys.Env,std.sys.Clock} fails {std.sys.IoError} {
+    let exe=entry.target.clone()
+    let url=entry.kind=="url"
+    if url {
+        if !valid_base(exe) || !env_name(entry.key_env) {return "error: invalid base URL or key variable name\n"}
+    } else if entry.kind!="cli" || !exe.starts_with("/") || (entry.flags!="claude" && entry.flags!="codex") {return "error: unsupported client, model or effort\n"}
+    if q.trim()=="" || q.len()>131072 || ns==0 || model.trim()=="" {return "error: invalid input\n"}
+    if !approved {let level=if effort=="" {"effort omitted"} else {effort.clone()};return "Dry run. ${entry.kind}, $model, $level, no tools. Zero requests.\n$q\n"}
     let key=""
-    if syn {
-        if fake!="" {key="fixture-key-83846"} else {key=std.os.env("SYNTHETIC_API_KEY") ?? ""}
-        if !key_ok(key) {return "error: missing or invalid SYNTHETIC_API_KEY\n"}
+    if entry.key_env!="" {
+        if fake!="" {key="fixture-key-83846"} else {key=std.os.env(entry.key_env) ?? ""}
+        if !key_ok(key) {return "error: missing or invalid key in ${entry.key_env}\n"}
     }
     if std.sys.Fs.exists(dir)? {return "error: already claimed. No resend.\n"}
     let flags:Vec<str>=[]
     if fake!="" {flags.push("ask-fixture");flags.push(fake.clone())}
-    if !syn {for flag in model_flags(model,effort,job,catalog) {flags.push(flag.clone())}}
+    if !url {for flag in model_flags(entry.flags,model,effort,job,catalog) {flags.push(flag.clone())}}
     let tmp=std.os.env("HD_WINDOWS_TEMP") ?? ""
-    if exe.ends_with(".exe") && (windows_name(tmp)=="" || windows_name(exe)=="") {return "error: use mounted drive paths and HD_WINDOWS_TEMP\n"}
+    let windows=!url && exe.ends_with(".exe")
+    if windows && (windows_name(tmp)=="" || windows_name(exe)=="") {return "error: use mounted drive paths and HD_WINDOWS_TEMP\n"}
     std.sys.Fs.create_dir_mode(dir,448)?
-    let cwd=std.test.TempDir.new_in(if exe.ends_with(".exe") {tmp.clone()} else {"/var/tmp"},"hd-empty-")?
-    let a=Attempt{requested_effort:effort.clone(),accepted_effort:.None,effort_echoed:false,requested_model:model.clone(),returned_model:.None,status:"client_error",answer:.None,input_tokens:.None,output_tokens:.None,cached:.None,cache_write:.None,elapsed_ms:0,question_sha256:hash_text(q)}
+    let cwd=std.test.TempDir.new_in(if windows {tmp.clone()} else {"/var/tmp"},"hd-empty-")?
+    let a=Attempt{connector:entry.kind.clone(),requested_effort:effort.clone(),accepted_effort:.None,effort_echoed:false,requested_model:model.clone(),returned_model:.None,status:"client_error",answer:.None,input_tokens:.None,output_tokens:.None,cached:.None,cache_write:.None,elapsed_ms:0,question_sha256:hash_text(q)}
     let start=std.sys.Clock.now()
     try {
-        if syn {synthetic_turn(mut a,key,q,job,ns,fake)?} else if std.sys.Fs.list(cwd.path())?.is_empty() {
+        if url {url_turn(mut a,entry,key,q,job,ns,fake)?} else if std.sys.Fs.list(cwd.path())?.is_empty() {
             let o=run_clean(exe,flags,q,cwd.path(),ns)?
             if o.timed_out || o.stdout=="HD_TIMEOUT" {a.status="timeout"}
             else if o.status==.Code(0) {
-                interpret(mut a,o.stdout,astra)
+                interpret(mut a,o.stdout,entry.check=="codex")
                 for line in o.stdout.trim().split("\n") {effort_check(mut a,parse(line))}
             }
         }
@@ -90,7 +96,7 @@ fn one_attempt(exe:str,model:str,effort:str,q:str,dir:str,approved:bool,job:bool
     a.elapsed_ms=(std.sys.Clock.now()-start)/1000000
     std.test.TempDir.close_quiet(move cwd)
     let encoded=std.json.encode(a)
-    if syn && encoded.contains(key) {return "error: sensitive response suppressed\n"}
+    if key!="" && encoded.contains(key) {return "error: sensitive response suppressed\n"}
     std.sys.Fs.write_atomic("$dir/result.json",encoded)?
     if a.status!="ok" {return "error: ${a.status}\n"}
     "ok\n"
@@ -106,11 +112,21 @@ fn ask(args:Vec<str>)->str needs {std.sys.Fs,std.sys.Process,std.sys.Env,std.sys
         return out
     }
     let n=args.len()
-    if n<7 || args[1]!="--client" || args[3]!="--model" {return "error: ask --client PATH_OR_synthetic --model MODEL QUESTION DIR [--effort LEVEL] [--approved-cli-run]\n"}
+    if n<7 || (args[1]!="--client" && args[1]!="--url") || args[3]!="--model" {return "error: ask (--client PATH_OR_PRESET | --url BASE) --model MODEL QUESTION DIR [--effort LEVEL] [--key-env NAME] [--approved-cli-run]\n"}
     let approved=args[n-1]=="--approved-cli-run"
     let end=if approved {n-1} else {n}
-    if end!=7 && (end!=9 || args[7]!="--effort") {return "error: invalid options\n"}
-    let effort=if end==9 {args[8].clone()} else {"medium"}
+    let url=args[1]=="--url"
+    let effort=if url {""} else {"medium"}
+    let name=""
+    let i=7
+    while i<end {
+        if i+1>=end || args[i+1]=="" {return "error: missing option value\n"}
+        if args[i]=="--effort" {effort=args[i+1].clone()}
+        else if url && args[i]=="--key-env" && name=="" {name=args[i+1].clone()}
+        else {return "error: invalid options\n"}
+        i+=2
+    }
+    if url {return dispatch_question(endpoint(args[2],name),args[4],effort,read(args[5]),args[6],approved,false,"",300000000000,"")?}
     one_attempt(args[2],args[4],effort,read(args[5]),args[6],approved,false,std.os.env("HD_CATALOG") ?? "",300000000000,"")?
 }
 fn ask_fixture(args:Vec<str>)->str needs {std.sys.Stdio,std.sys.Clock,std.sys.Fs,std.sys.Env} fails {std.sys.IoError} {
@@ -140,7 +156,7 @@ fn scenarios(root:str)->str needs {std.sys.Fs,std.sys.Process,std.sys.Env,std.sy
             let sent=one_attempt(exe,model,"medium","fixture",path,true,false,"catalog",if i==3 {80000000} else {2000000000},modes[i])?
             let before=read("$path/result.json")
             let a=parse(before)
-            if val(a,"status")!=want[i] {return "error: $model $i $sent"}
+            if val(a,"connector")!="cli" || val(a,"status")!=want[i] {return "error: $model $i $sent"}
             if i==0 && (val(a,"answer")!="answer" || number(a,"input_tokens")!=3 || number(a,"output_tokens")!=1) {return "error: record\n"}
             let again=one_attempt(exe,model,"medium","fixture",path,true,false,"catalog",1000000000,"good")?
             if !again.contains("already claimed") || read("$path/result.json")!=before {return "error: resend\n"}

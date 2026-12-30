@@ -4,8 +4,8 @@ fn family(model:str,effort:str)->str {
     for row in [
         "claude-haiku-5-5 claude low medium high max",
         "claude-opus-5-6 claude low medium high max",
-        "gpt-6-luna gpt low medium high xhigh max",
-        "gpt-6.3-astra gpt low medium high xhigh max ultra persistent",
+        "gpt-6-luna codex low medium high xhigh max",
+        "gpt-6.3-astra codex low medium high xhigh max ultra persistent",
         "hf:zai-org/GLM-4.7-Flash synthetic none low medium high",
         "hf:moonshotai/Kimi-K3.1-Pro synthetic low high max"] {
         let cols=row.split(" ")
@@ -14,6 +14,52 @@ fn family(model:str,effort:str)->str {
         }
     }
     ""
+}
+struct Connector {
+    kind:str, target:str, key_env:str, meter:str, flags:str, check:str, alias:str
+}
+fn configured(target:str,model:str,effort:str)->Connector {
+    let profile=family(model,effort)
+    if profile=="synthetic" && target=="synthetic" {
+        return Connector{kind:"url",target:"https://api.synthetic.new/openai/v1",key_env:"SYNTHETIC_API_KEY",meter:"https://api.synthetic.new/v2/quotas",flags:"",check:"",alias:model.replace("hf:","")}
+    }
+    Connector{kind:"cli",target:target.clone(),key_env:"",meter:"",flags:profile.clone(),check:profile.clone(),alias:""}
+}
+fn endpoint(base:str,name:str)->Connector {
+    let url=base.clone()
+    if url.ends_with("/") {url=url[0..url.len()-1].clone()}
+    Connector{kind:"url",target:url,key_env:name.clone(),meter:"",flags:"",check:"",alias:""}
+}
+fn env_name(name:str)->bool {
+    for i in 0..name.len() {
+        let c=name.byte(i)
+        if !(c==95 || (c>=65 && c<=90) || (c>=97 && c<=122) || (i>0 && c>=48 && c<=57)) {return false}
+    }
+    true
+}
+fn valid_base(url:str)->bool {
+    let plain=url.starts_with("http://")
+    if !plain && !url.starts_with("https://") {return false}
+    for i in 0..url.len() {
+        let c=url.byte(i)
+        if c<33 || c>126 || c==34 || c==92 || c==64 || c==35 || c==63 {return false}
+    }
+    let start=if plain {7} else {8}
+    let rest=url[start..url.len()].clone()
+    let authority=rest.split("/")[0].clone()
+    if authority=="" || authority.contains("%") {return false}
+    if !plain {return true}
+    let host=if authority=="[::1]" || authority.starts_with("[::1]:") {authority.replace("[::1]","127.0.0.1")} else {authority.clone()}
+    let parts=host.split(":")
+    if parts.len()>2 || (parts.len()==2 && (std.num.parse_u64(parts[1]) ?? 0)==0) {return false}
+    if parts[0]=="localhost" {return true}
+    let ip=parts[0].split(".")
+    if ip.len()!=4 || ip[0]!="127" {return false}
+    for octet in ip {
+        let n=std.num.parse_u64(octet) ?? 256
+        if n>255 || "$n"!=octet {return false}
+    }
+    true
 }
 fn remaining(raw:str)->f64 {
     let w=field(parse(raw),"planWeeklyLimit")
@@ -33,15 +79,15 @@ fn key_ok(k:str)->bool {
     }
     true
 }
-fn synthetic_http(key:str,body:str,ns:u64,fixture:str)->str needs {std.sys.Process} fails {std.sys.IoError} {
-    if !key_ok(key) {return ""}
+fn http_request(url:str,key:str,body:str,ns:u64,fixture:str)->str needs {std.sys.Process} fails {std.sys.IoError} {
+    if !valid_base(url) || (key!="" && !key_ok(key)) {return ""}
     let cmd=std.sys.command("/usr/bin/curl")
     cmd.env=.Some([])
-    cmd.args=["-q","--silent","--fail","--proto","=https","--retry","0","--config","-"]
+    let proto=if url.starts_with("http://") {"=http"} else {"=https"}
+    cmd.args=["-q","--silent","--fail","--globoff","--proto",proto,"--retry","0","--config","-"]
     cmd.timeout_ns=ns
-    let base="https://api.synthetic.new"
-    let url=if body=="" {"$base/v2/quotas"} else {"$base/openai/v1/chat/completions"}
-    let config="url = \"$url\"\nheader = \"Authorization: Bearer $key\"\n"
+    let config="url = \"$url\"\n"
+    if key!="" {config.push("header = \"Authorization: Bearer $key\"\n")}
     if body!="" {config.push("header = \"Content-Type: application/json\"\ndata-binary = ${std.json.encode(body)}\n")}
     if fixture!="" {
         cmd.program=std.sys.Process.self_path()?
@@ -49,21 +95,25 @@ fn synthetic_http(key:str,body:str,ns:u64,fixture:str)->str needs {std.sys.Proce
     }
     let o=send(cmd,config)?
     if o.timed_out {return "HD_TIMEOUT"}
-    if o.status!=.Code(0) || o.stdout.contains(key) {return ""}
+    if o.status!=.Code(0) || (key!="" && o.stdout.contains(key)) {return ""}
     o.stdout
 }
-fn synthetic_turn(mut a:Attempt,key:str,q:str,job:bool,ns:u64,fixture:str) needs {std.sys.Clock,std.sys.Process} fails {std.sys.IoError} {
+fn allowance(entry:Connector,key:str,ns:u64,fixture:str)->str needs {std.sys.Process} fails {std.sys.IoError} {
+    if entry.meter=="" {return ""}
+    let quota=http_request(entry.meter,key,"",ns,fixture)?
+    if quota=="HD_TIMEOUT" {return "timeout"}
+    quota_gate(remaining(quota))
+}
+fn url_turn(mut a:Attempt,entry:Connector,key:str,q:str,job:bool,ns:u64,fixture:str) needs {std.sys.Clock,std.sys.Process} fails {std.sys.IoError} {
     let start=std.sys.Clock.now()
-    let quota=synthetic_http(key,"",ns,fixture)?
-    if quota=="HD_TIMEOUT" {a.status="timeout";return}
-    let n=remaining(quota)
-    a.status=quota_gate(n)
+    a.status=allowance(entry,key,ns,fixture)?
     if a.status!="" {return}
     let spent=std.sys.Clock.now()-start
     if spent>=ns {a.status="timeout";return}
-    let body="{\"model\":${std.json.encode(a.requested_model)},\"reasoning_effort\":${std.json.encode(a.requested_effort)},\"stream\":false,\"messages\":[{\"role\":\"system\",\"content\":${std.json.encode(question_system(job))}},{\"role\":\"user\",\"content\":${std.json.encode(q)}}]}"
+    let option=if a.requested_effort=="" {""} else {"\"reasoning_effort\":${std.json.encode(a.requested_effort)},"}
+    let body="{\"model\":${std.json.encode(a.requested_model)},${option}\"stream\":false,\"messages\":[{\"role\":\"system\",\"content\":${std.json.encode(question_system(job))}},{\"role\":\"user\",\"content\":${std.json.encode(q)}}]}"
     a.status="client_error"
-    let raw=synthetic_http(key,body,ns-spent,fixture)?
+    let raw=http_request("${entry.target}/chat/completions",key,body,ns-spent,fixture)?
     if raw=="" {return}
     if raw=="HD_TIMEOUT" {a.status="timeout";return}
     let v=parse(raw)
@@ -75,14 +125,14 @@ fn synthetic_turn(mut a:Attempt,key:str,q:str,job:bool,ns:u64,fixture:str) needs
     let c=choices.at(0) ?? .Null
     let m=field(c,"message")
     a.status="invalid_reply"
-    if val(v,"model")=="" || !field(v,"error").is_null() || choices.len()!=1 || val(c,"finish_reason")!="stop" || val(m,"role")!="assistant" || !empty_activity(field(m,"tool_calls")) || !field(m,"function_call").is_null() || val(m,"content").trim()=="" || a.input_tokens is .None || a.output_tokens is .None {return}
-    if val(v,"model")!=a.requested_model && val(v,"model")!=a.requested_model.replace("hf:","") {a.status="wrong_model";return}
+    if val(v,"model")=="" || !field(v,"error").is_null() || choices.len()!=1 || val(c,"finish_reason")!="stop" || val(m,"role")!="assistant" || !empty_activity(field(m,"tool_calls")) || !field(m,"function_call").is_null() || val(m,"content").trim()=="" {return}
+    if val(v,"model")!=a.requested_model && val(v,"model")!=entry.alias {a.status="wrong_model";return}
     a.answer=field(m,"content").as_str()
     a.status="ok"
     effort_check(mut a,v)
 }
 fn effort_check(mut a:Attempt,v:std.json.Value) {
-    if a.status!="ok" {return}
+    if a.status!="ok" || a.requested_effort=="" {return}
     let echo=fallback(v,"reasoning_effort","effort")
     if !echo.is_null() {
         a.accepted_effort=echo.as_str()
@@ -101,6 +151,13 @@ fn http_fixture(mode:str)->str needs {std.sys.Stdio,std.sys.Env,std.sys.Clock} f
     let data=std.bytes.Bytes.new()
     while std.sys.Stdio.read_in(mut data)?!=0 {}
     let config=data.to_str() ?? ""
+    if mode=="local" || mode=="hosted" {
+        let local=mode=="local"
+        let base=if local {"http://127.0.0.1:8080/v1"} else {"https://example.invalid/custom"}
+        if !config.starts_with("url = \"$base/chat/completions\"\n") || config.contains("Authorization:")==local || config.contains("reasoning_effort") {return "error: generic config"}
+        if !local && !config.contains("Bearer fixture-key-83846") {return "error: bearer"}
+        return "{\"model\":\"custom-id\",\"usage\":{\"prompt_tokens\":3,\"completion_tokens\":1},\"choices\":[{\"finish_reason\":\"stop\",\"message\":{\"role\":\"assistant\",\"content\":\"answer\"}}]}"
+    }
     if (std.os.env("SYNTHETIC_API_KEY") ?? "")!="" || !config.contains("Authorization: Bearer fixture-key-83846\"") {return "error: environment"}
     if config.contains("/v2/quotas") {
         if mode=="stop" {return "{\"planWeeklyLimit\":{\"percentRemaining\":19}}"}
@@ -132,11 +189,23 @@ fn synthetic_cases(root:str)->str needs {std.sys.Fs,std.sys.Process,std.sys.Env,
             let before=read("$path/result.json")
             if sent.contains("fixture-key-83846") || before.contains("fixture-key-83846") {return "error: disclosure\n"}
             let a=parse(before)
-            if val(a,"status")!=want[i] {return "error: synthetic $i $sent"}
+            if val(a,"connector")!="url" || val(a,"status")!=want[i] {return "error: synthetic $i $sent"}
             if i==0 && (val(a,"answer")!="answer" || val(a,"returned_model")!=model || val(a,"accepted_effort")!="high" || number(a,"input_tokens")!=3 || number(a,"output_tokens")!=1) {return "error: record\n"}
             let again=one_attempt("synthetic",model,"high","fixture",path,true,false,"",1000000000,"good")?
             if !again.contains("already claimed") || read("$path/result.json")!=before {return "error: resend\n"}
         }
     }
-    "All six models passed fake dispatch, approval and repeat checks.\n"
+    for mode in ["local","hosted"] {
+        let target=if mode=="local" {endpoint("http://127.0.0.1:8080/v1/","")} else {endpoint("https://example.invalid/custom","CUSTOM_TOKEN")}
+        let path="$root/$mode"
+        let out=dispatch_question(target,"custom-id","","fixture",path,true,false,"",2000000000,mode)?
+        let record=parse(read("$path/result.json"))
+        if out!="ok\n" || val(record,"connector")!="url" || val(record,"answer")!="answer" || !field(record,"accepted_effort").is_null() {return "error: $mode $out"}
+    }
+    "Six models and two custom URLs passed fake dispatch.\n"
+}
+test "plain HTTP only on loopback and safe config fields" {
+    for url in ["http://localhost/v1","http://[::1]:8888","http://127.1.2.3","https://example.invalid/v1"] {assert valid_base(url)}
+    for url in ["http://localhost.example","http://127.0.0.1@evil","http://127.1","http://128.0.0.1","http://[::1].example","file:///data","https://x\nurl=x","https://x/\"","https:///"] {assert !valid_base(url)}
+    assert env_name("_KEY2") && !env_name("1KEY") && !env_name("A=B")
 }
