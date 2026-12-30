@@ -1,7 +1,7 @@
 namespace evalbench
 
 @derive(std.Json)
-struct Peak { why:str, wrapped:bool, usage:str, ask:u64, id:str, prompt:str, expected:str, reply:str, status:str, duration:u64, end:u64 }
+struct Peak { case_id:str,input_tokens:Option<u64>,output_tokens:Option<u64>,cost_estimate_usd:Option<str>,price_source:Option<str>,price_date:Option<str>, why:str, wrapped:bool, usage:str, ask:u64, id:str, prompt:str, expected:str, reply:str, status:str, duration:u64, end:u64 }
 @derive(std.Json)
 struct Tick { passes:str,pct:str,speed:str,grade:str }
 @derive(std.Json)
@@ -47,7 +47,7 @@ fn tracks(trials:Vec<Trial>,rows:Vec<Verdict>,models:Vec<str>) -> str {
                 let usage=if t.tokens is .Some(v) {"$v tokens"} else {"Tokens unknown"}
                 let expected=if t.repair {"Pass all hidden tests"} else {t.reference.clone()}
                 let why=if status=="PASS" {""} else if status=="ERROR" {t.error.clone()} else {r.status.clone()}
-                points.push(Peak{why:move why,wrapped:false,usage:move usage,ask:1,id:t.id.clone(),prompt:t.prompt.clone(),expected:move expected,reply:t.reply.clone(),status:move status,duration:duration,end:ms})
+                points.push(Peak{case_id:t.id.clone(),input_tokens:.None,output_tokens:.None,cost_estimate_usd:.None,price_source:.None,price_date:.None,why:move why,wrapped:false,usage:move usage,ask:1,id:t.id.clone(),prompt:t.prompt.clone(),expected:move expected,reply:t.reply.clone(),status:move status,duration:duration,end:ms})
                 let pct=if marks.is_empty() {"-"} else {"${hundredths(100.0*hits.to_f64()/marks.len().to_f64())}%"}
                 samples.push(Tick{passes:"$hits PASS",pct:move pct,speed:speed(times),grade:"-"})
             }

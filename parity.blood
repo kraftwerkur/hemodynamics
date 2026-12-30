@@ -1,0 +1,70 @@
+namespace evalbench
+test "canned records, first content, total and reasoning breakdown" {
+    let req=parse("{\"model\":\"sample\",\"temperature\":0,\"messages\":[]}")
+    let a=observation(req,parse("{}"),200,12.0,.None,.Null,"a")
+    assert a.tokens is .None && a.thinking_tokens is .None && a.first_word_ms is .None && a.version is .None && a.cost_estimate_usd is .None && a.retries is .None
+    let limited=observation(req,parse("{\"error\":{\"code\":\"limited\"}}"),429,12.0,.None,.Null,"b")
+    assert limited.error==.Some("limited")
+    let stream="data: {\"choices\":[{\"delta\":{\"content\":\"Hi\"}}]}\n\ndata: {\"usage\":{\"total_tokens\":7}}\n\ndata: [DONE]\n"
+    assert first_content(stream)
+    let w=decode_wire("HTTP/1.0 200 OK\r\n\r\n$stream",.Some(1.0))
+    assert w.raw==stream && w.code==200 && w.first is .Some(_)
+    let b=observation(req,body_of(w.raw),w.code,15.0,w.first,.Null,"c")
+    assert b.tokens==.Some(7)
+    let raw=parse("{\"model\":\"example\",\"usage\":{\"prompt_tokens\":100,\"completion_tokens\":50,\"completion_tokens_details\":{\"reasoning_tokens\":10}}}")
+    let rates=parse("{\"example\":{\"input_per_million\":1,\"output_per_million\":2,\"date\":\"2026-12-01\",\"url\":\"https://example.org\"}}")
+    let c=observation(.Null,raw,200,100.0,.None,rates,"d")
+    assert c.thinking_tokens==.Some(10) && c.tokens==.Some(150) && c.cost_estimate_usd==.Some(0.0002)
+    let log="${std.json.encode(a)}\n${std.json.encode(limited)}\n${std.json.encode(b)}\n"
+    let rows:Vec<Observation>=std.json.decode(observations(log)?)?
+    assert rows.len()==3 && rows[1].error==.Some("limited") && rows[2].tokens==.Some(7)
+}
+test "repeat recording, one missing price then two known" {
+    let body=parse("{\"model\":\"test\",\"choices\":[{\"message\":{\"content\":\"yes\"}}],\"usage\":{\"input_tokens\":100,\"output_tokens\":50}}")
+    let log=""
+    for n in 1..4 {
+        let date=if n==1 {""} else {"2026-01-01"}
+        let rate=parse("{\"test\":{\"input_per_million\":1,\"output_per_million\":2,\"date\":\"$date\",\"url\":\"https://example.org\"}}")
+        let r=observation(parse("{\"case_id\":\"q\",\"ask\":$n}"),body,200,1.0,.None,rate,"$n")
+        if n==1 {assert r.cost_estimate_usd is .None} else {assert r.cost_estimate_usd==.Some(0.0002)}
+        log.push("${std.json.encode(r)}\n")
+    }
+    let rows:Vec<Observation>=std.json.decode(observations(log)?)?
+    for i in 0..3 {assert rows[i].ask==.Some(i+1)}
+    assert rows[2].case_id==.Some("q") && rows[2].price_date==.Some("2026-01-01")
+}
+test "strict annotations" {
+    for s in ["5 or 8","The value is 5 less than 8","-5","5.0","05","15","5.4","-0.5","Candidates: 2, 5\n\n5","4\n\n5","Maybe 5\n\n5","Answer: 6\n\n5","5?"] {assert reason(s,"5").starts_with("Wrong")}
+    for s in ["\"5\"","Answer: 5","Explanation\n\n5"] {assert reason(s,"5").starts_with("Right")}
+    assert reason("**+4.312**","+4.312").starts_with("Right")
+    assert reason("```\n-5.25\n```","-5.25").starts_with("Right")
+    assert reason("The answer is 4.312","+4.312").starts_with("Wrong")
+}
+fn synthetic(copies:u64)->str {
+    let s="model,case,ask,question,reference,answer,category,score,seconds,input_tokens,output_tokens\n"
+    let names=["North","East","West"]
+    for i in 0..3 {
+        for ask in 1..4 {
+            for k in 0..copies {
+                for q in 0..20 {
+                    let hit=i==0 || (q+ask)%8<4-i
+                    let answer=if hit {"5"} else if q%2==1 {"Answer: 5"} else {"6"}
+                    let mark:u64=if hit {1} else {0}
+                    let secs=(q%5+1).to_f64()/2.0
+                    s.push("${names[i]},Case-$q,${(ask-1)*copies+k+1},TEST DATA $q,5,$answer,Exact,$mark,$secs,200,100\n")
+                }
+            }
+        }
+    }
+    s
+}
+test "grouped confidence range and triplication" {
+    let rates=parse("{\"North\":{\"input_per_million\":1,\"output_per_million\":2,\"date\":\"2026-01-01\",\"url\":\"https://example.org/test\"}}")
+    let a:Vec<Track>=std.json.decode(imported(synthetic(1),rates,false))?
+    let b:Vec<Track>=std.json.decode(imported(synthetic(3),rates,false))?
+    assert a.len()==3 && a[0].pct=="100.0%" && a[0].per_time=="1.50s"
+    assert a[0].band=="83-100%" && a[0].per_cost=="0.000400"
+    assert a[0].groups.len()==20 && a[0].points.len()==60 && a[1].unit is .None
+    for i in 0..3 {assert a[i].band==b[i].band && std.json.encode(a[i].groups)==std.json.encode(b[i].groups)}
+    assert sign_prob(18,0)==1.0/131072.0
+}

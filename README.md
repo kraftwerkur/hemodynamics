@@ -60,7 +60,7 @@ On Debian and Ubuntu `hd` can already mean hexdump, so use `./hd` from this fold
 
 Blood runs the scoring, the replay, the layout and the controls. A small C file
 connects it to SDL2 and Cairo for the window. The glass and liquid are PNG
-layers painted ahead of time by a C++ tool in `tools/`. Small Python scripts
+layers painted ahead of time by a C++ tool in `tools/`. Blood routines
 import recordings, classify misses, calculate ranges and check the results.
 
 - [Full guide](docs/guide.md): your own runs, controls, scoring rules, live runs, checks

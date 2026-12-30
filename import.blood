@@ -1,0 +1,257 @@
+namespace evalbench
+// CSV permits quoted newlines, escaped quotes and an optional UTF-8 BOM.
+fn csv(raw:str)->Vec<Map<str,str>> {
+    let data=raw.clone()
+    if raw.len()>=3 && raw.byte(0)==239 && raw.byte(1)==187 && raw.byte(2)==191 {data=raw[3..raw.len()].clone()}
+    data.push("\n")
+    let rows:Vec<Map<str,str>>=[]
+    let head:Vec<str>=[]
+    let row:Vec<str>=[]
+    let i:u64=0
+    while i<data.len() {
+        let quoted=data.byte(i)==34
+        if quoted {i+=1}
+        let start=i
+        while i<data.len() {
+            let b=data.byte(i)
+            if quoted && b==34 {
+                if i+1<data.len() && data.byte(i+1)==34 {i+=2;continue}
+                break
+            }
+            if !quoted && (b==44 || b==10 || b==13) {break}
+            i+=1
+        }
+        if i>=data.len() {return []}
+        row.push(data[start..i].clone().replace("\"\"","\""))
+        if quoted {i+=1}
+        if i>=data.len() {return []}
+        let b=data.byte(i)
+        i+=1
+        if b==44 {continue}
+        if b!=10 && b!=13 {return []}
+        if b==13 && i<data.len() && data.byte(i)==10 {i+=1}
+        if row.len()==1 && row[0].is_empty() {row=[];continue}
+        if head.is_empty() {head=row.clone()}
+        else {
+            if head.len()!=row.len() {return []}
+            let m:Map<str,str>=Map.new()
+            for j in 0..head.len() {m.insert(head[j].clone(),row[j].clone())}
+            if m.len()!=head.len() {return []}
+            rows.push(move m)
+        }
+        row=[]
+    }
+    rows
+}
+fn col(r:Map<str,str>,k:str)->str {r.get(k) ?? ""}
+fn reason(reply:str,expected:str)->str {
+    let text=reply.trim().replace("\r\n","\n")
+    let target=expected.trim()
+    let wrong="Wrong / no unambiguous exact final answer"
+    if text.is_empty() || target.is_empty() || text==target {return ""}
+    let clean=std.text.lower(text)
+    if clean.contains("?") {return wrong}
+    let words=" "
+    for i in 0..clean.len() {
+        let c=clean.byte(i)
+        if (c>=97 && c<=122) || (c>=48 && c<=57) || c==95 {words.push(clean[i..i+1])} else {words.push(" ")}
+    }
+    for word in ["or","either","maybe","possibly","alternatively","option","options","unsure","guess"] {
+        if words.contains(" $word ") {return wrong}
+    }
+    let parts=text.split("\n\n")
+    let n=parts.len()
+    let last=parts[n-1].trim()
+    for i in 0..n-1 {
+        let p=std.text.lower(parts[i].trim())
+        if p.starts_with("answer:") || p.starts_with("final answer:") || (std.num.parse_f64(p) ?? -1234567.0)!= -1234567.0 {return wrong}
+    }
+    if words.contains(" candidate ") || words.contains(" candidates ") {
+        if n<3 || std.text.lower(parts[n-2]).contains("candidate") {return wrong}
+        let ok=false
+        for bit in parts[n-2].split("=") {
+            let x=bit.trim()
+            if x==target || x=="$target." || x.starts_with("$target ") || x.starts_with("$target. ") {ok=true}
+        }
+        if !parts[n-2].contains("=") || !ok {return wrong}
+    }
+    if last==target && n>1 {return "Right, broke the format / exact last paragraph"}
+    for prefix in ["","Answer: ","Final answer: ","The answer is "] {
+        for quote in ["","\"","'","`","**","```\n"] {
+            let end=if quote=="```\n" {"\n```"} else {quote.clone()}
+            if last=="$prefix$quote$target$end" {return "Right, broke the format / extra label or wrapping"}
+        }
+    }
+    wrong
+}
+struct Estimate {amount:Option<f64>,source:Option<str>,date:Option<str>}
+fn rate_num(r:std.json.Value,k:str)->f64 {
+    if field(r,k).as_f64() is .Some(x) {return x}
+    std.num.parse_f64(val(r,k)) ?? -1.0
+}
+fn estimate(rates:std.json.Value,model:str,inp:Option<u64>,out:Option<u64>)->Estimate {
+    let missing=Estimate{amount:.None,source:.None,date:.None}
+    let r=field(rates,model)
+    let url=val(r,"url")
+    let date=val(r,"date")
+    if model.is_empty() || !url.starts_with("https://") || url.len()<=8 {return missing}
+    try {let d=std.time.parse_date(date)?} catch {_=>{return missing}}
+    let a=rate_num(r,"input_per_million")
+    let b=rate_num(r,"output_per_million")
+    if inp is .Some(i) && out is .Some(o) && a>=0.0 && b>=0.0 {
+        let x=(a*i.to_f64()+b*o.to_f64())/1000000.0
+        if std.f64.is_finite(x) {return Estimate{amount:.Some(x),source:.Some(url),date:.Some(date)}}
+    }
+    missing
+}
+fn count_opt(s:str)->Option<u64> {
+    try {return .Some(std.num.parse_u64(s)?)} catch {_=>{return .None}}
+}
+fn fmt(x:f64,d:u64)->str {std.text.fmt_f64_fixed(x+0.000000000001,d)}
+fn interval(avg:f64,n:f64)->str {
+    let z=1.959963984540054
+    let scale=1.0+z*z/n
+    let center=(avg+z*z/(2.0*n))/scale
+    let half=z*std.f64.sqrt((avg*(1.0-avg)+z*z/(4.0*n))/n)/scale
+    let lo=std.num.max(0.0,100.0*(center-half)).to_u64()
+    let hi=std.num.min(100.0,std.f64.ceil(100.0*(center+half))).to_u64()
+    "$lo-$hi%"
+}
+fn label(m:str)->str {
+    for name in ["Haiku","Sonnet","Opus","Astra","Luna"] {
+        if m.contains(std.text.lower(name)) {return name.clone()}
+    }
+    m.clone()
+}
+fn model_name(r:Map<str,str>)->str {
+    let m=col(r,"model")
+    let v=col(r,"model_version")
+    if v=="" {m} else {"$m $v"}
+}
+fn imported(raw:str,rates:std.json.Value,aliases:bool)->str {
+    let rows=csv(raw)
+    if rows.len()==0 {return "error: missing or malformed CSV\n"}
+    let models:Vec<str>=[]
+    let distinct:Set<str>=Set.new()
+    let questions:Map<str,str>=Map.new()
+    for r in rows {
+        let name=model_name(r)
+        if name.is_empty() {return "error: missing model\n"}
+        if distinct.insert(name.clone()) {models.push(name.clone())}
+        let id=col(r,"case")
+        let triple:Vec<str>=[col(r,"question"),col(r,"reference"),col(r,"category")];let pair=std.json.encode(triple)
+        if id.is_empty() || (questions.get(id) ?? pair.clone())!=pair {return "error: inconsistent case\n"}
+        questions.insert(id.clone(),pair.clone())
+    }
+    let lanes:Vec<Track>=[]
+    for model in models {
+        let points:Vec<Peak>=[]
+        let samples:Vec<Tick>=[Tick{passes:"-",pct:"-",speed:"-",grade:"-"}]
+        let seen:Set<str>=Set.new()
+        let counts:Map<str,u64>=Map.new()
+        let sums:Map<str,u64>=Map.new()
+        let keys:Vec<str>=[]
+        let freq:Map<str,u64>=Map.new()
+        let maxask:u64=0
+        let times:Vec<u64>=[]
+        let hits:u64=0
+        let marks:u64=0
+        let judged:u64=0
+        let grade=0.0
+        let ms:u64=0
+        let strict:u64=0
+        let money=0.0
+        let complete=true
+        for r in rows {
+            if model_name(r)!=model {continue}
+            let id=col(r,"case")
+            let ask=if col(r,"ask").is_empty() {1} else {std.num.parse_u64(col(r,"ask")) ?? 0}
+            let display_id=if ask==1 {id.clone()} else {"$id #$ask"}
+            let parts=id.split(" #")
+            if ask==0 || !seen.insert(display_id.clone()) || (parts.len()>1 && digits(parts[parts.len()-1])) {return "error: invalid or duplicate ask\n"}
+            maxask=std.num.max(maxask,ask)
+            let ct=freq.get(id) ?? 0
+            freq.insert(id.clone(),ct+1)
+            let secs=std.num.parse_f64(col(r,"seconds")) ?? -1.0
+            if !(secs>=0.0 && secs<100000000.0) {return "error: invalid duration\n"}
+            let dur=(secs*1000.0+0.000000001).to_u64()
+            ms+=dur
+            times.push(dur)
+            let inp=count_opt(col(r,"input_tokens"))
+            let out=count_opt(col(r,"output_tokens"))
+            let cost=estimate(rates,r.get("version") ?? model.clone(),inp,out)
+            let reply=col(r,"answer")
+            let expected=col(r,"reference")
+            let err=col(r,"error")
+            let score_text=col(r,"score")
+            let mark=std.num.parse_f64(score_text) ?? -1.0
+            let why=""
+            let status="ERROR"
+            if err!="" && err!="None" && err!="null" && err!="-" {complete=false}
+            else if col(r,"category")=="Explain" {
+                status="UNSCORED"
+                if score_text!="" {if mark<0.0 {return "error: invalid grade\n"};status="JUDGED";judged+=1;grade+=mark}
+            } else {
+                let hit:u64=if reply.trim()==expected.trim() {1} else {0}
+                if mark!=hit.to_f64() {return "error: inconsistent score\n"}
+                status=if hit==1 {"PASS"} else {"MISS"}
+                if hit==0 {why=reason(reply,expected);if why=="" {why="Wrong / empty reply"}}
+                if !counts.contains(id) {keys.push(id.clone())}
+                let cnt=counts.get(id) ?? 0
+                let sum=sums.get(id) ?? 0
+                counts.insert(id.clone(),cnt+1)
+                sums.insert(id.clone(),sum+hit)
+                marks+=1
+                hits+=hit
+                strict+=dur
+                if cost.amount is .Some(x) {money+=x} else {complete=false}
+            }
+            let passes=if marks==0 {"-"} else {"$hits PASS"}
+            let pct=if marks==0 {"-"} else {"${fmt(100.0*hits.to_f64()/marks.to_f64(),1)}%"}
+            let g=if judged==0 {"-"} else {fmt(10.0*grade/judged.to_f64(),2)}
+            let sorted=times.clone()
+            sorted.sort()
+            let median=(sorted[sorted.len()/2]+sorted[(sorted.len()-1)/2]).to_f64()/2000.0
+            samples.push(Tick{passes:passes,pct:pct,speed:"${fmt(median,2)}s",grade:g})
+            let a=if inp is .Some(i) {"$i"} else {"-"}
+            let b=if out is .Some(o) {"$o"} else {"-"}
+            let price_text=if cost.amount is .Some(x) {"USD $x"} else {"not measured"}
+            let amount:Option<str>=if cost.amount is .Some(x) {.Some("$x")} else {.None}
+            points.push(Peak{id:display_id,case_id:id,ask:ask,prompt:col(r,"question"),expected:expected,reply:reply,status:status,duration:dur,end:ms,wrapped:why.starts_with("Right"),why:why,input_tokens:inp,output_tokens:out,cost_estimate_usd:amount,price_source:cost.source,price_date:cost.date,usage:"In $a  Out $b  Est. $price_text"})
+        }
+        let groups:Vec<Mark>=[]
+        let avg=0.0
+        for k in keys {
+            let x=(sums.get(k) ?? 0).to_f64()/(counts.get(k) ?? 1).to_f64()
+            groups.push(Mark{key:k.clone(),mean:x})
+            avg+=x
+        }
+        let n=keys.len().to_f64()
+        let band=if keys.is_empty() {"-"} else {interval(avg/n,n)}
+        let unit:Option<f64>=if hits>0 && complete {.Some(money/hits.to_f64())} else {.None}
+        let last=samples[samples.len()-1]
+        let per=if hits>0 {"${fmt(strict.to_f64()/1000.0/hits.to_f64(),2)}s"} else {"-"}
+        let uniform=seen.len()==freq.len()*maxask
+        lanes.push(Track{uniform:uniform,groups:groups,band:band,per_time:per,per_cost:if unit is .Some(x) {fmt(x,6)} else {"not measured"},unit:unit,name:if aliases {label(model)} else {model.clone()},hits:hits,pct:last.pct.clone(),speed:last.speed.clone(),grade:last.grade.clone(),samples:samples,total:ms,time:fmt(ms.to_f64()/1000.0,2),points:points})
+    }
+    std.json.encode(lanes)
+}
+fn check_export(raw:str,fixture:str)->str fails {std.json.Bad} {
+    if hash_text(raw)!="baa3231fbf5b743dbfa92cc68f673d0f0892882f265d34ea1db6f44a7e659d01" {return "error: wrong export\n"}
+    let s=imported(raw,.Null,true)
+    if s.starts_with("error:") {return s}
+    let actual:Vec<Track>=std.json.decode(s)?
+    let expected:Vec<Track>=std.json.decode(fixture)?
+    if actual.len()!=5 || expected.len()!=5 {return "error: lane count\n"}
+    for i in 0..5 {
+        let a=actual[i]
+        let b=expected[i]
+        if a.points.len()!=40 || b.points.len()!=40 || a.samples.len()!=41 || b.samples.len()!=41 {return "error: count\n"}
+        for j in 0..40 {
+            if std.json.encode(a.points[j])!=std.json.encode(b.points[j]) {return "error: point $i $j ${a.points[j].why} vs ${b.points[j].why}\n"}
+            if std.json.encode(a.samples[j+1])!=std.json.encode(b.samples[j+1]) {return "error: prefix $i $j ${std.json.encode(a.samples[j+1])} vs ${std.json.encode(b.samples[j+1])}\n"}
+        }
+        if std.json.encode(a)!=std.json.encode(b) {return "error: summary $i ${a.name} ${b.name} ${a.band} ${b.band}\n"}
+    }
+    "All 200 points and 205 snapshots match, including timing and lane summaries.\n"
+}

@@ -1,0 +1,148 @@
+namespace evalbench
+// Independent arithmetic for the four historical metrics.
+fn reference(q:Case,a:Answer)->Scores {
+    let actual=std.text.lower(a.output.trim())
+    let want=std.text.lower(q.expected.trim())
+    let quality:Option<f64>=.None
+    if !q.expected.is_empty() {
+        if q.metric=="exact" || q.metric=="accuracy" {quality=.Some(if actual==want {1.0} else {0.0})}
+        if q.metric=="keyword" {
+            let words=std.text.lower(q.expected).split("|")
+            let n:f64=0.0
+            for word in words {if std.text.lower(a.output).contains(word) {n+=1.0}}
+            quality=.Some(n/words.len().to_f64())
+        }
+    }
+    let latency:Option<f64>=.None
+    if a.latency_ms is .Some(ms) && ms>0.0 {latency=.Some(if ms<=1000.0 {1.0} else {1000.0/ms})}
+    let tokens:Option<f64>=.None
+    if a.tokens is .Some(t) && t>0 {tokens=.Some(if t>=4000 {0.0} else {1.0-t.to_f64()/4000.0})}
+    let cost:Option<f64>=.None
+    if a.cost is .Some(c) && c>=0.0 {cost=.Some(if c>=0.1 {0.0} else {1.0-c/0.1})}
+    Scores{quality:quality,latency:latency,tokens:tokens,cost:cost}
+}
+fn proof() -> str needs {std.sys.Fs} fails {std.json.Bad} {
+    let q:Vec<Case>=std.json.decode(read("examples/bench.json"))?
+    let a:Vec<Answer>=std.json.decode(read("examples/answers.json"))?
+    if q.len()!=4 || !aligned(q,a) || aligned(q,[]) {return "error: fixture mismatch\n"}
+    let original=Run{cases:q.clone(),answers:a.clone(),scores:[]}
+    let out=""
+    for n in [4u64,4,20000] {
+        let r=Run{cases:[],answers:[],scores:[]}
+        for i in 0..n {
+            let j=i%4
+            let x=q[j].clone()
+            let y=a[j].clone()
+            if n==20000 {x.id="${i+1}";y.id=x.id.clone()}
+            let s=score(x,y)
+            if std.json.encode(s)!=std.json.encode(reference(x,y)) {return "error: metric $i\n"}
+            r.cases.push(move x)
+            r.answers.push(move y)
+            r.scores.push(s)
+        }
+        let roundtrip:Run=std.json.decode(std.json.encode(r))?
+        if !valid(roundtrip) || std.json.encode(roundtrip)!=std.json.encode(r) {return "error: round trip\n"}
+        out.push("matching fields ${4*n}\n")
+        if original.scores.is_empty() {
+            original=r.clone()
+            a[1].output="wrong"
+            a[0].latency_ms=.Some(100.0)
+        } else if n==4 {
+            let delta=compare(original,r)
+            if !delta.starts_with("mixed\n") || !delta.contains("accuracy regression high") || !delta.contains("latency_ms improvement high") {return "error: comparison\n"}
+        }
+    }
+    out
+}
+fn artificial(n:u64)->str {
+    let s="model,model_version,category,case,score,seconds,question,reference,answer\n"
+    for i in 0..n {
+        for q in 0..31-i {
+            let correct=(q*7+1)%17<i+6
+            let mark=if correct {"1"} else {"0"}
+            let answer=if correct {"$q"} else {"error"}
+            s.push("Aurora language model extended release,v${index2(i+1)},Exact,T-$q,$mark,${2+q%4},TEST DATA: return $q,$q,$answer\n")
+        }
+    }
+    imported(s,.Null,false)
+}
+fn window(path:str,mode:str,phone:bool,fake:bool,last:bool)->str needs {std.sys.Process} fails {std.sys.IoError,std.sys.Nonzero} {
+    let c=std.sys.command("./hd")
+    c.args=["--replay",path.clone(),mode.clone()]
+    if phone {c.args.push("--phone")}
+    if fake {c.args.push("--test-data")}
+    if last {c.args.push("--last-page")}
+    c.timeout_ns=75000000000
+    let result=std.sys.Process.run(c)?
+    if result.timed_out {return "timeout"}
+    result.stdout.trim()
+}
+fn layout(path:str,folder:str)->str needs {std.sys.Fs,std.sys.Process} fails {std.sys.IoError,std.sys.Nonzero,std.json.Bad} {
+    let real:Vec<Track>=std.json.decode(read("monitor/film/studio/replay.json"))?
+    if real.len()!=5 {return "error: missing lanes\n"}
+    let out=""
+    for n in [1u64,2,3,4,5,6,7,8,12] {
+        let fixture:Vec<Track>=[]
+        if n<=5 {for i in 0..n {fixture.push(real[i].clone())}}
+        else {
+            fixture=std.json.decode(artificial(n))?
+            if fixture.len()!=n {return "error: missing test data\n"}
+            for i in 0..n {if fixture[i].points.len()!=31-i {return "error: test counts\n"}}
+        }
+        std.sys.Fs.write_atomic(path,std.json.encode(fixture))?
+        for small in [false,true] {
+            let verdict=window(path,"--audit",small,n>5,false)?
+            if verdict=="timeout" {return "error: audit deadline\n"}
+            if n==8 {
+                let b=window(path,"--bench",small,true,false)?
+                if small {let more=window(path,"--bench",true,true,true)?}
+            }
+            if folder!="" && (n<=3 || n==8) {
+                let device=if small {"phone"} else {"desktop"}
+                let prefix=if n==8 {"test-data-"} else {""}
+                let dest="$folder/$prefix$n-$device"
+                let shot=window(path,"--captures",small,n>5,false)?
+                let bytes=std.sys.Fs.copy_file("monitor/film/studio/mid.png","$dest.png")?
+                if small && n==8 {
+                    let more=window(path,"--captures",true,true,true)?
+                    let size=std.sys.Fs.copy_file("monitor/film/studio/mid.png","$dest-2.png")?
+                }
+            }
+        }
+        out.push("$n models passed\n")
+    }
+    for i in [1u64,2,4] {
+        let expected=if i==1 {"too close to call"} else if i==2 {"clear lead"} else {"Tied on accuracy / Haiku 2.3x faster"}
+        let pair:Vec<Track>=[real[0].clone(),real[i].clone()]
+        std.sys.Fs.write_atomic(path,std.json.encode(pair))?
+        let before=window(path,"--audit",false,true,false)?
+        if !before.ends_with(expected) {return "error: original verdict $i $before\n"}
+        let repeated="model,question,reference,case,answer,seconds,ask,category,score\n"
+        for l in pair {for ask in 1..4 {for p in l.points {
+            let strict=p.status=="PASS" || p.status=="MISS"
+            let category=if strict {"Exact"} else {"Explain"}
+            let mark=if !strict {""} else if p.status=="PASS" {"1"} else {"0"}
+            let secs=p.duration.to_f64()/1000.0
+            repeated.push(csv_line([l.name.clone(),p.prompt.clone(),p.expected.clone(),p.id.clone(),p.reply.clone(),"$secs","$ask",category,mark]))
+            repeated.push("\n")
+        }}}
+        let again=imported(repeated,.Null,false)
+        let loaded:Vec<Track>=std.json.decode(again)?
+        if loaded[0].band!=pair[0].band || loaded[1].band!=pair[1].band {return "error: repeated interval\n"}
+        std.sys.Fs.write_atomic(path,again)?
+        if window(path,"--audit",false,true,false)?!=before {return "error: changed verdict $i\n"}
+    }
+    for count in [1u64,3] {
+        std.sys.Fs.write_atomic(path,imported(synthetic(count),.Null,false))?
+        let v=window(path,"--audit",false,true,false)?
+        if v!="North vs East / clear lead" {return "error: repeated verdict $v\n"}
+    }
+    out
+}
+fn layouts(args:Vec<str>)->str needs {std.sys.Fs,std.sys.Env,std.sys.Process} fails {std.sys.IoError} {
+    let temp=std.test.TempDir.new()?
+    let folder=if args.len()==2 {args[1].clone()} else {""}
+    let s=layout("${temp.path()}/fixture.json",folder) ?? "error: layout check failed\n"
+    std.test.TempDir.close(move temp)?
+    s
+}

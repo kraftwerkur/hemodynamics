@@ -1,10 +1,11 @@
+Historical baseline from before the port. These timings do not measure the current build.
 matching fields 16
 matching fields 16
 bytes 2043894 1638894
-startup ms Blood/Python [[0.41, 0.5, 0.41, 0.45, 0.38], [223.25, 223.76, 222.73, 219.62, 222.34]] [0.41, 222.73]
-20k ms Blood/Python [[10.03, 10.49, 9.75, 10.18, 9.74], [470.83, 472.9, 454.24, 454.79, 450.57]] [10.03, 454.79]
+startup ms Blood/Legacy CLI [[0.41, 0.5, 0.41, 0.45, 0.38], [223.25, 223.76, 222.73, 219.62, 222.34]] [0.41, 222.73]
+20k ms Blood/Legacy CLI [[10.03, 10.49, 9.75, 10.18, 9.74], [470.83, 472.9, 454.24, 454.79, 450.57]] [10.03, 454.79]
 matching fields 80000
 Blood lines 415 bytes 13875
-Python lines 14757 bytes 462643
+Legacy CLI lines 14757 bytes 462643
 calculators lines 415 bytes 12757
 binary bytes 487176

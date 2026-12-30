@@ -1,0 +1,247 @@
+namespace evalbench
+fn canonical(v:std.json.Value)->str {
+    let entries:Vec<str>=[]
+    if v is .Object{keys,..} {
+        let sorted:Vec<str>=[]
+        for i in 0..keys.len() {sorted.push(keys[i].clone())}
+        sorted.sort()
+        for k in sorted {entries.push("${std.json.encode(k)}: ${canonical(field(v,k))}")}
+        return "{${std.text.join(entries,", ")}}"
+    }
+    if v.is_array() {
+        for i in 0..v.len() {entries.push(canonical(v.at(i) ?? .Null))}
+        return "[${std.text.join(entries,", ")}]"
+    }
+    v.encode()
+}
+fn body_of(raw:str)->std.json.Value {
+    let direct=parse(raw)
+    if direct.is_object() {return direct}
+    let fields:Map<str,str>=Map.new()
+    let names:Vec<str>=[]
+    for line in raw.split("\n") {
+        if !line.starts_with("data:") {continue}
+        let event=parse(line[5..line.len()])
+        if event is .Object{keys,values} {
+            for i in 0..keys.len() {
+                if values[i].is_null() {continue}
+                if !fields.contains(keys[i]) {names.push(keys[i].clone())}
+                fields.insert(keys[i].clone(),values[i].encode())
+            }
+        }
+    }
+    if names.is_empty() {return parse("{\"error\":{\"code\":\"unreadable_response\"}}")}
+    let pairs:Vec<str>=[]
+    for k in names {pairs.push("${std.json.encode(k)}:${col(fields,k)}")}
+    parse("{${std.text.join(pairs,",")}}")
+}
+fn first_content(raw:str)->bool {
+    for line in raw.split("\n") {
+        if line.starts_with("data:") {
+            let choices=field(parse(line[5..line.len()]),"choices")
+            if !val(field(choices.at(0) ?? .Null,"delta"),"content").trim().is_empty() {return true}
+        }
+    }
+    false
+}
+fn fallback(v:std.json.Value,a:str,b:str)->std.json.Value {v.get(a) ?? field(v,b)}
+fn observation(req:std.json.Value,body:std.json.Value,code:u64,ms:f64,first:Option<f64>,rates:std.json.Value,id:str)->Observation {
+    let u=field(body,"usage")
+    let details=fallback(u,"completion_tokens_details","output_tokens_details")
+    let inp=fallback(u,"prompt_tokens","input_tokens").as_u64()
+    let out=fallback(u,"completion_tokens","output_tokens").as_u64()
+    let total=field(u,"total_tokens").as_u64()
+    if total is .None && inp is .Some(a) && out is .Some(b) && a<=18446744073709551615-b {total=.Some(a+b)}
+    let cost=estimate(rates,val(body,"model"),inp,out)
+    let settings:Vec<str>=[]
+    for k in ["temperature","top_p","max_tokens","max_completion_tokens","seed","reasoning_effort","stream"] {
+        if !field(req,k).is_null() {settings.push("${std.json.encode(k)}: ${field(req,k).encode()}")}
+    }
+    let err=field(body,"error")
+    let reason=val(err,"code")
+    let error:Option<str>=.None
+    if !err.is_null() || code>=400 {error=.Some(if reason.is_empty() {"upstream error"} else {reason.clone()})}
+    let when=if field(body,"first_word_ms").is_null() {first} else {field(body,"first_word_ms").as_f64()}
+    let think=if field(details,"reasoning_tokens").is_null() {field(u,"reasoning_tokens")} else {field(details,"reasoning_tokens")}
+    Observation{id:id.clone(),messages_sha256:hash_text(canonical(field(req,"messages"))),model:field(req,"model").as_str(),version:field(body,"model").as_str(),
+        settings_json:if settings.is_empty() {.None} else {.Some("{${std.text.join(settings,", ")}}")},
+        tokens:total,input_tokens:inp,output_tokens:out,thinking_tokens:think.as_u64(),first_word_ms:when,latency_ms:ms,status:code,error:error,
+        retries:field(body,"retries").as_u64(),bridge_retries:0,cost_estimate_usd:cost.amount,price_source:cost.source,price_date:cost.date,case_id:field(req,"case_id").as_str(),ask:field(req,"ask").as_u64()}
+}
+struct Wire {code:u64,raw:str,first:Option<f64>}
+fn unavailable()->Wire {Wire{code:502,raw:"{\"error\":{\"code\":\"bridge_transport\"}}",first:.None}}
+fn decode_wire(s:str,first:Option<f64>)->Wire {
+    let pos=std.text.find(s,"\r\n\r\n") ?? s.len()
+    if pos>=s.len() {return unavailable()}
+    let header=s[0..pos].clone()
+    let parts=header.split(" ")
+    if parts.len()<2 || !header.starts_with("HTTP/") {return unavailable()}
+    let code=std.num.parse_u64(parts[1]) ?? 0
+    if code<100 || code>599 {return unavailable()}
+    let raw=s[pos+4..s.len()].clone()
+    for line in std.text.lower(header).split("\r\n") {
+        if line.starts_with("transfer-encoding:") {return unavailable()}
+        if line.starts_with("content-length:") && (std.num.parse_u64(line[15..line.len()].trim()) ?? 999999999)!=raw.len() {return unavailable()}
+    }
+    Wire{code:code,raw:raw,first:first}
+}
+fn exchange(fd:std.os.Fd,payload:str)->Wire needs {std.sys.Net,std.sys.Clock} fails {std.sys.IoError} {
+    let start=std.sys.Clock.now()
+    std.sys.Net.send(fd,"POST /v1/chat/completions HTTP/1.0\r\nHost: 127.0.0.1:18379\r\nContent-Type: application/json\r\nConnection: close\r\nContent-Length: ${payload.len()}\r\n\r\n$payload")?
+    std.sys.Net.set_nonblocking(fd,true)?
+    let b=std.bytes.Bytes.new()
+    let first:Option<f64>=.None
+    while b.len()<16777216 && std.sys.Clock.now()-start<210000000000 {
+        try {
+            if std.sys.Net.recv_upto(fd,mut b,65536)?==0 {return decode_wire(b.to_str() ?? "",first)}
+        } catch {e=>{
+            if e.kind!=.WouldBlock {fail e}
+            std.sys.Clock.sleep(std.time.Duration{ns:1000000})
+            continue
+        }}
+        if first is .None && first_content(b.to_str() ?? "") {first=.Some((std.sys.Clock.now()-start).to_f64()/1000000.0)}
+    }
+    unavailable()
+}
+fn forward(payload:str)->Wire needs {std.sys.Net,std.sys.Clock} fails {std.sys.IoError,std.Malformed} {
+    let addr=std.sys.SocketAddr.parse("127.0.0.1:18379")?
+    let fd=std.sys.Net.connect(addr,.Some(std.os.Timespec{sec:10,nsec:0}))?
+    let w=exchange(fd,payload) ?? unavailable()
+    std.sys.Net.close(move fd)?
+    w
+}
+fn append_line(path:str,s:str) needs {std.sys.Fs} fails {std.sys.IoError} {
+    let fd=std.sys.Fs.open(path,.Append)?
+    try {std.sys.Fs.write_all(fd,"$s\n")?} catch {e=>{std.sys.Fs.close(move fd)?;fail e}}
+    std.sys.Fs.close(move fd)?
+}
+fn csv_line(values:Vec<str>)->str {
+    let parts:Vec<str>=[]
+    for v in values {parts.push("\"${v.replace("\"","\"\"")}\"")}
+    std.text.join(parts,",")
+}
+fn maybe_text(v:std.json.Value)->str {
+    if v.is_null() {return ""}
+    if v.as_str() is .Some(s) {return s}
+    v.encode()
+}
+fn repeat40(args:Vec<str>)->str needs {std.sys.Fs,std.sys.Random,std.sys.Net,std.sys.Clock} fails {std.sys.IoError,std.os.Errno} {
+    if args.len()<3 || args.len()>4 {return "error: repeat CSV DIR [--approved-cli-run]\n"}
+    let items:Vec<Map<str,str>>=[]
+    let seen:Map<str,str>=Map.new()
+    for r in csv(read(args[1])) {
+        let id=col(r,"case")
+        let item=csv_line([col(r,"question"),col(r,"reference"),col(r,"category")])
+        if id=="" || (seen.get(id) ?? item.clone())!=item {return "error: conflicting cases\n"}
+        if !seen.contains(id) {items.push(r.clone());seen.insert(id.clone(),item.clone())}
+    }
+    if items.len()!=40 {return "error: expected Precision 40\n"}
+    if args.len()==3 {return "600 calls, no automated judges or retries\n"}
+    if args[3]!="--approved-cli-run" {return "error: missing approval\n"}
+    let dest=args[2]
+    std.sys.Fs.create_dir_mode(dest,448)?
+    let prices=read("bridge/prices.json")
+    std.sys.Fs.write_atomic("$dest/prices.json",prices)?
+    let rates=parse(prices)
+    let file="$dest/results.csv"
+    append_line(file,"case,question,reference,category,model,ask,answer,score,seconds,end_to_end_s,observation,input_tokens,output_tokens,version,cost_estimate_usd,price_date,price_source")?
+    for n in 1..4 {
+        for item in items {
+            for model in ["claude-haiku-5-5","claude-opus-5-6","claude-sonnet-5-6","gpt-6-luna","gpt-6.3-astra"] {
+                let id=col(item,"case")
+                let q=col(item,"question")
+                let ref=col(item,"reference")
+                let cat=col(item,"category")
+                let payload="{\"model\":${std.json.encode(model)},\"messages\":[{\"role\":\"user\",\"content\":${std.json.encode(q)}}]}"
+                let uid=std.Uuid.v4()?.text()
+                let start=std.sys.Clock.now()
+                let w=forward(payload) ?? unavailable()
+                let seconds=(std.sys.Clock.now()-start).to_f64()/1000000000.0
+                let body=body_of(w.raw)
+                let row=observation(parse(payload),body,w.code,seconds*1000.0,w.first,rates,uid)
+                row.case_id=.Some(id.clone())
+                row.ask=.Some(n)
+                let data=std.json.encode(row)
+                append_line("$dest/observations.jsonl",data)?
+                let answer=field(field(field(body,"choices").at(0) ?? .Null,"message"),"content")
+                if row.error is .Some(_) || !answer.is_str() {return "error: upstream failure, no retries\n"}
+                let text=maybe_text(answer)
+                let mark=if cat=="Explain" {""} else if text.trim()==ref.trim() {"1"} else {"0"}
+                let elapsed=if field(body,"seconds").is_number() {real(body,"seconds")} else {seconds}
+                let values:Vec<str>=[id,q,ref,cat,model.clone(),"$n",text,mark,"$elapsed","$seconds",uid]
+                let record=parse(data)
+                for k in ["input_tokens","output_tokens","version","cost_estimate_usd","price_date","price_source"] {values.push(maybe_text(field(record,k)))}
+                append_line(file,csv_line(values))?
+            }
+        }
+    }
+    "600 attempts saved.\n"
+}
+// One loopback request per explicit invocation. No replay command opens a socket.
+fn post_body(raw:str)->str {
+    let i=std.text.find(raw,"\r\n\r\n") ?? raw.len()
+    if i>=raw.len() || !raw.starts_with("POST ") {return ""}
+    let n:u64=0
+    for line in std.text.lower(raw[0..i].clone()).split("\r\n") {
+        if line.starts_with("transfer-encoding:") {return ""}
+        if line.starts_with("content-length:") {
+            if n!=0 {return ""}
+            n=std.num.parse_u64(line[15..line.len()].trim()) ?? 0
+        }
+    }
+    if n==0 || raw.len()-i-4!=n {return ""}
+    raw[i+4..raw.len()].clone()
+}
+fn receive_post(fd:std.os.Fd)->str needs {std.sys.Net,std.sys.Clock} fails {std.sys.IoError} {
+    let start=std.sys.Clock.now()
+    let b=std.bytes.Bytes.new()
+    std.sys.Net.set_nonblocking(fd,true)?
+    while b.len()<16777216 && std.sys.Clock.now()-start<10000000000 {
+        try {
+            if std.sys.Net.recv_upto(fd,mut b,65536)?==0 {break}
+        } catch {e=>{
+            if e.kind!=.WouldBlock {fail e}
+            std.sys.Clock.sleep(std.time.Duration{ns:1000000})
+            continue
+        }}
+        let body=post_body(b.to_str() ?? "")
+        if body!="" {std.sys.Net.set_nonblocking(fd,false)?;return body}
+    }
+    ""
+}
+fn serve_one(client:std.os.Fd,path:str,rates:std.json.Value)->str needs {std.sys.Net,std.sys.Clock,std.sys.Fs,std.sys.Random} fails {std.sys.IoError,std.os.Errno} {
+    let payload=receive_post(client)?
+    let request=parse(payload)
+    if !request.is_object() {return "error: invalid POST\n"}
+    let id=std.Uuid.v4()?.text()
+    let start=std.sys.Clock.now()
+    let w=forward(payload) ?? unavailable()
+    let elapsed=(std.sys.Clock.now()-start).to_f64()/1000000.0
+    let row=observation(request,body_of(w.raw),w.code,elapsed,w.first,rates,id)
+    append_line(path,std.json.encode(row))?
+    let mime=if w.raw.starts_with("data:") {"text/event-stream"} else {"application/json"}
+    std.sys.Net.send(client,"HTTP/1.0 ${w.code} Response\r\nContent-Type: $mime\r\nContent-Length: ${w.raw.len()}\r\n\r\n${w.raw}")?
+    "One attempt recorded.\n"
+}
+fn proxy(args:Vec<str>)->str needs {std.sys.Net,std.sys.Clock,std.sys.Fs,std.sys.Random,std.sys.Stdio,std.sys.Env} fails {std.sys.IoError,std.Malformed} {
+    if args.len()!=2 || args[1]!="--approved-cli-run" {return "Offline. No connection.\n"}
+    let path=std.os.env("HD_RECORDS") ?? "observations.jsonl"
+    let rates=parse(read(std.os.env("HD_PRICES") ?? "bridge/prices.json"))
+    let listener=std.sys.Net.listen(std.sys.SocketAddr.parse("127.0.0.1:0")?,std.sys.ListenOptions{})?
+    let response=try {
+        let port=std.sys.Net.local_port(listener)?
+        std.sys.Stdio.write_out("http://127.0.0.1:$port\n")?
+        let client=std.sys.Net.accept(listener)?
+        let result=serve_one(client,path,rates) ?? "error: bridge failed\n"
+        std.sys.Net.close(move client)?
+        result
+    } catch {e=>{std.sys.Net.close(move listener)?;fail e}}
+    std.sys.Net.close(move listener)?
+    response
+}
+test "local relay framing" {
+    assert post_body("POST / HTTP/1.0\r\nContent-Length: 2\r\n\r\n{}")=="{}"
+    assert post_body("POST / HTTP/1.0\r\nContent-Length: 3\r\n\r\n{}")==""
+    assert decode_wire("HTTP/1.0 200 OK\r\nContent-Length: 4\r\n\r\n{}",.None).code==502
+    assert decode_wire("HTTP/1.0 429 Error\r\nContent-Length: 2\r\n\r\n{}",.None).code==429
+}

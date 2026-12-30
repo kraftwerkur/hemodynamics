@@ -1,7 +1,7 @@
 # Optional attempt records
 
-The local Python bridge forwards requests to a preconfigured loopback service.
-It needs curl.exe on PATH. The replay never starts it. Use a fresh HD_RECORDS
+The Blood bridge forwards one approved request to a loopback service on port 18379.
+It uses an HTTP/1.0 socket with connection close. Chunked replies are rejected. The replay never starts it. Use a fresh HD_RECORDS
 file for each run (default observations.jsonl). Each line is one attempt.
 Keep this file next to the scores. Use the model, ordered message hash
 (SHA-256 of the sorted-key JSON array, UTF-8, non-ASCII preserved) and
@@ -10,7 +10,7 @@ The bridge does not join records into score files or infer retries from duplicat
 questions. The repeat runner joins each reply to its observation UUID before writing CSV.
 
     ./hd observations observations.jsonl > attempts.json
-    uv run --offline --no-project bridge/test_recording.py
+    bl test
 
 The adapter records requested model, returned model identifier in version
 (which can itself be an alias), selected generation settings, elapsed ms,

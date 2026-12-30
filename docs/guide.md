@@ -4,7 +4,7 @@ Run every command from the repository root.
 
 ## Replay another run
 
-    uv run --offline --no-project monitor/import.py results.csv run.json
+    ./hd import results.csv run.json
     ./hd --replay run.json
     ./hd --replay run.json --phone
 
@@ -112,8 +112,7 @@ To rebuild every layout and the drop, run `tools/rebuild-art` with a C++17 compi
     (cd monitor && ./sandbox blood check && ./sandbox blood test)
     ./hd --audit && ./hd --phone --audit
     ./hd --bench && ./hd --phone --bench
-    uv run --offline --no-project monitor/test_layout.py
-    uv run --offline --no-project monitor/test_analysis.py --window
+    ./hd layouts
 
 The audit renders each question at both scroll limits. The benchmark measures
 300 unpaced window updates from Blood, excluding startup. Normal playback is
@@ -144,7 +143,7 @@ A missing resource measurement makes its run mean unknown.
 
 ## Repeated asks
 
-Run `uv run --offline --no-project bridge/repeat.py results.csv next-run` to
+Run `./hd repeat results.csv next-run` to
 count the Precision 40 schedule without opening a connection. Only after
 approval, the explicit --approved-cli-run switch enables the configured
 loopback CLI bridge. It uses three passes of the same prompts, scores strict
@@ -152,7 +151,7 @@ answers locally, leaves explanations ungraded and aborts at the first error.
 Case ID and ask number are stored locally and never appended to prompts.
 Repeats are separate answer screens with the same base ID. Import using
 
-    uv run --offline --no-project monitor/import.py next-run/results.csv next-run/run.json next-run/prices.json
+    ./hd import next-run/results.csv next-run/run.json next-run/prices.json
     ./hd --replay next-run/run.json
 
 ## Optional live run
@@ -176,36 +175,30 @@ baselines do not yield a percentage.
 
 ## Reproduce the checks
 
-From the project root, run the Blood tests, build the evaluator, then run the canned bridge test as a script.
+Build from the project root and use the original CSV export for the replay comparison.
 
+    bl check
     bl test
-    bl build -o evalbench
-    uv run --offline --no-project bridge/test_recording.py
+    bl build evalbench.main -o evalbench
+    ./hd proof
+    ./hd check results.csv
+    ./hd ladder run
 
-Check every replay boundary against the original CSV with
+The proof compares the four scoring fields against separate Blood arithmetic
+on the examples, on a changed answer and latency, and on 20,000 synthetic
+rows. It checks the mixed verdict and an encode/decode round trip. The original
+process timings in [measurements](measurements.txt) are historical. The new
+proof does not launch the previous evaluator.
 
-    uv run --offline --no-project monitor/check.py results.csv
+The CSV check verifies the original digest and compares all point data and
+running statistics with the bundled replay. The window tests exercise 1?8
+and 12 lanes on desktop and phone, including repeated-case verdicts.
 
-![Scoring times in milliseconds](speed.svg)
-
-[Five trials on the same Linux machine](measurements.txt), median
-milliseconds. Blood launches the evaluator binary directly. Evalbench
-starts via uv and imports its database libraries. These are offline CLI
-measurements. They exclude window startup and model inference.
-
-The original EvalBench is a separate Python project that is not public yet,
-so this check needs your own copy. Set REF to an EvalBench checkout at 3827c0a with its existing uv environment.
-
-    uv run --offline --no-project "$REF/.venv/bin/python" proof/check.py "$REF"
-
-The proof calls original Python calculators with in-memory case lookup,
-including SQL query construction but no database I/O. It treats unavailable
-judges and absent cost as null before calling calculators. It checks full
-JSON outputs, changed answers, mismatched files and a mixed regression.
-Five alternating process launches measure startup (usage vs imports) and
-end-to-end read, score and save for 20,000 synthetic rows. Python includes
-uv and ORM imports. This compares two workflows, not language speed.
-Source counts include tests embedded in Blood and the curl helper, exclude
-the proof harness, and count the full Python package and calculators separately.
-
-No Telegram, webhooks, login storage, prompt editor or job queue.
+Ladder runs offline. The former 30-session pilot is retired. One attempt
+was already spent before retirement. No approval flag can reactivate it.
+Use `./hd ladder audit ROOT` with a private archive outside this repository.
+It checks the sealed inputs and compares standalone turns with completed
+sessions. Submitted repairs are never executed. Job outcomes come from the
+original action receipts. Optimization answers are graded again from the
+original problem data. A deadline without an answer has no numeric score.
+The quota adapters are unverified against live subscriptions.
