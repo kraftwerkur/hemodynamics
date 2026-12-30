@@ -1,0 +1,142 @@
+namespace evalbench
+// Each row defines the exact public ID, transport and allowed effort values.
+fn family(model:str,effort:str)->str {
+    for row in [
+        "claude-haiku-5-5 claude low medium high max",
+        "claude-opus-5-6 claude low medium high max",
+        "gpt-6-luna gpt low medium high xhigh max",
+        "gpt-6.3-astra gpt low medium high xhigh max ultra persistent",
+        "hf:zai-org/GLM-4.7-Flash synthetic none low medium high",
+        "hf:moonshotai/Kimi-K3.1-Pro synthetic low high max"] {
+        let cols=row.split(" ")
+        if model==cols[0] {
+            for i in 2..cols.len() {if cols[i]==effort {return cols[1].clone()}}
+        }
+    }
+    ""
+}
+fn remaining(raw:str)->f64 {
+    let w=field(parse(raw),"planWeeklyLimit")
+    if field(w,"percentRemaining").as_f64() is .Some(n) && n>=0.0 && n<=100.0 {return n}
+    -1.0
+}
+fn quota_gate(n:f64)->str {
+    if n<0.0 || n>100.0 {return "quota_unavailable"}
+    if n<20.0 {return "quota_stop"}
+    ""
+}
+fn key_ok(k:str)->bool {
+    if k.is_empty() {return false}
+    for i in 0..k.len() {
+        let c=k.byte(i)
+        if c<33 || c>126 || c==34 || c==92 {return false}
+    }
+    true
+}
+fn synthetic_http(key:str,body:str,ns:u64,fixture:str)->str needs {std.sys.Process} fails {std.sys.IoError} {
+    if !key_ok(key) {return ""}
+    let cmd=std.sys.command("/usr/bin/curl")
+    cmd.env=.Some([])
+    cmd.args=["-q","--silent","--fail","--proto","=https","--retry","0","--config","-"]
+    cmd.timeout_ns=ns
+    let base="https://api.synthetic.new"
+    let url=if body=="" {"$base/v2/quotas"} else {"$base/openai/v1/chat/completions"}
+    let config="url = \"$url\"\nheader = \"Authorization: Bearer $key\"\n"
+    if body!="" {config.push("header = \"Content-Type: application/json\"\ndata-binary = ${std.json.encode(body)}\n")}
+    if fixture!="" {
+        cmd.program=std.sys.Process.self_path()?
+        cmd.args=["http-fixture",fixture.clone()]
+    }
+    let o=send(cmd,config)?
+    if o.timed_out {return "HD_TIMEOUT"}
+    if o.status!=.Code(0) || o.stdout.contains(key) {return ""}
+    o.stdout
+}
+fn synthetic_turn(mut a:Attempt,key:str,q:str,job:bool,ns:u64,fixture:str) needs {std.sys.Clock,std.sys.Process} fails {std.sys.IoError} {
+    let start=std.sys.Clock.now()
+    let quota=synthetic_http(key,"",ns,fixture)?
+    if quota=="HD_TIMEOUT" {a.status="timeout";return}
+    let n=remaining(quota)
+    a.status=quota_gate(n)
+    if a.status!="" {return}
+    let spent=std.sys.Clock.now()-start
+    if spent>=ns {a.status="timeout";return}
+    let body="{\"model\":${std.json.encode(a.requested_model)},\"reasoning_effort\":${std.json.encode(a.requested_effort)},\"stream\":false,\"messages\":[{\"role\":\"system\",\"content\":${std.json.encode(question_system(job))}},{\"role\":\"user\",\"content\":${std.json.encode(q)}}]}"
+    a.status="client_error"
+    let raw=synthetic_http(key,body,ns-spent,fixture)?
+    if raw=="" {return}
+    if raw=="HD_TIMEOUT" {a.status="timeout";return}
+    let v=parse(raw)
+    let u=field(v,"usage")
+    a.returned_model=field(v,"model").as_str()
+    a.input_tokens=field(u,"prompt_tokens").as_u64()
+    a.output_tokens=field(u,"completion_tokens").as_u64()
+    let choices=field(v,"choices")
+    let c=choices.at(0) ?? .Null
+    let m=field(c,"message")
+    a.status="invalid_reply"
+    if val(v,"model")=="" || !field(v,"error").is_null() || choices.len()!=1 || val(c,"finish_reason")!="stop" || val(m,"role")!="assistant" || !empty_activity(field(m,"tool_calls")) || !field(m,"function_call").is_null() || val(m,"content").trim()=="" || a.input_tokens is .None || a.output_tokens is .None {return}
+    if val(v,"model")!=a.requested_model && val(v,"model")!=a.requested_model.replace("hf:","") {a.status="wrong_model";return}
+    a.answer=field(m,"content").as_str()
+    a.status="ok"
+    effort_check(mut a,v)
+}
+fn effort_check(mut a:Attempt,v:std.json.Value) {
+    if a.status!="ok" {return}
+    let echo=fallback(v,"reasoning_effort","effort")
+    if !echo.is_null() {
+        a.accepted_effort=echo.as_str()
+        if a.accepted_effort!=.Some(a.requested_effort.clone()) {a.status="wrong_effort";a.answer=.None;return}
+        a.effort_echoed=true
+    } else {a.accepted_effort=.Some(a.requested_effort.clone())}
+}
+test "synthetic quota and exact effort matrix" {
+    assert quota_gate(remaining("{\"planWeeklyLimit\":{\"percentRemaining\":19.99}}"))=="quota_stop"
+    assert quota_gate(remaining("{\"planWeeklyLimit\":{\"percentRemaining\":20}}"))==""
+    assert quota_gate(remaining("{}"))=="quota_unavailable"
+    assert family("hf:moonshotai/Kimi-K3.1-Pro","medium")==""
+    assert family("hf:zai-org/GLM-4.7-Flash","none")=="synthetic"
+}
+fn http_fixture(mode:str)->str needs {std.sys.Stdio,std.sys.Env,std.sys.Clock} fails {std.sys.IoError} {
+    let data=std.bytes.Bytes.new()
+    while std.sys.Stdio.read_in(mut data)?!=0 {}
+    let config=data.to_str() ?? ""
+    if (std.os.env("SYNTHETIC_API_KEY") ?? "")!="" || !config.contains("Authorization: Bearer fixture-key-83846\"") {return "error: environment"}
+    if config.contains("/v2/quotas") {
+        if mode=="stop" {return "{\"planWeeklyLimit\":{\"percentRemaining\":19}}"}
+        if mode=="unknown" {return "{}"}
+        return "{\"planWeeklyLimit\":{\"percentRemaining\":20}}"
+    }
+    if mode=="timeout" {std.sys.Clock.sleep(std.time.Duration{ns:1500000000})}
+    if mode=="crash" {return "error: fixture-key-83846"}
+    if mode=="bad" {return "{"}
+    let lines=config.trim().split("\n")
+    if lines.len()!=4 || !config.contains("/openai/v1/chat/completions") {return "error: endpoint"}
+    let v=parse(parse(lines[3].replace("data-binary = ","")).as_str() ?? "")
+    if val(v,"reasoning_effort")!="high" || val(field(v,"messages").at(1) ?? .Null,"content")!="fixture" {return "error: payload"}
+    let model=if mode=="wrong" {"unknown"} else {val(v,"model")}
+    let effort=if mode=="effort" {"low"} else {"high"}
+    let text=if mode=="leak" {"fixture-key-83846"} else {"answer"}
+    let tools=if mode=="tool" {"[{}]"} else {"[]"}
+    "{\"model\":\"$model\",\"reasoning_effort\":\"$effort\",\"usage\":{\"prompt_tokens\":3,\"completion_tokens\":1},\"choices\":[{\"finish_reason\":\"stop\",\"message\":{\"role\":\"assistant\",\"tool_calls\":$tools,\"content\":\"$text\"}}]}"
+}
+fn synthetic_cases(root:str)->str needs {std.sys.Fs,std.sys.Process,std.sys.Env,std.sys.Clock} fails {std.sys.IoError} {
+    for model in ["hf:zai-org/GLM-4.7-Flash","hf:moonshotai/Kimi-K3.1-Pro"] {
+        let modes=["good","tool","crash","timeout","bad","wrong","effort","leak","stop","unknown"]
+        let want=["ok","invalid_reply","client_error","timeout","invalid_reply","wrong_model","wrong_effort","client_error","quota_stop","quota_unavailable"]
+        for i in 0..modes.len() {
+            let path="$root/${model.replace("/","-")}-$i"
+            let dry=one_attempt("synthetic",model,"high","fixture",path,false,false,"",1000000000,modes[i])?
+            if !dry.starts_with("Dry run") || std.sys.Fs.exists(path)? {return "error: approval\n"}
+            let sent=one_attempt("synthetic",model,"high","fixture",path,true,false,"",if i==3 {250000000} else {2000000000},modes[i])?
+            let before=read("$path/result.json")
+            if sent.contains("fixture-key-83846") || before.contains("fixture-key-83846") {return "error: disclosure\n"}
+            let a=parse(before)
+            if val(a,"status")!=want[i] {return "error: synthetic $i $sent"}
+            if i==0 && (val(a,"answer")!="answer" || val(a,"returned_model")!=model || val(a,"accepted_effort")!="high" || number(a,"input_tokens")!=3 || number(a,"output_tokens")!=1) {return "error: record\n"}
+            let again=one_attempt("synthetic",model,"high","fixture",path,true,false,"",1000000000,"good")?
+            if !again.contains("already claimed") || read("$path/result.json")!=before {return "error: resend\n"}
+        }
+    }
+    "All six models passed fake dispatch, approval and repeat checks.\n"
+}

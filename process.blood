@@ -6,9 +6,18 @@ fn send(c:std.sys.Command,data:str) -> std.sys.Output needs {std.sys.Process} fa
 }
 // Local usage commands only. No raw client output escapes this module.
 fn gpt_pct(v:std.json.Value)->f64 {
-    let week=field(field(field(v,"result"),"rateLimits"),"secondary")
-    if number(v,"id")==2 && field(week,"usedPercent").as_f64() is .Some(p) {return p}
-    -1.0
+    if number(v,"id")!=2 {return -1.0}
+    let limits=field(field(v,"result"),"rateLimits")
+    let found= -1.0
+    for slot in ["primary","secondary"] {
+        let w=field(limits,slot)
+        if number(w,"windowDurationMins")==10080 {
+            let p=real(w,"usedPercent")
+            if !field(w,"usedPercent").is_number() || found>=0.0 || p<0.0 || p>100.0 {return -1.0}
+            found=p
+        }
+    }
+    found
 }
 fn claude_pct(v:std.json.Value)->f64 {
     if field(v,"num_turns").encode()!="0" || val(v,"local_command")!="usage" || field(v,"is_error").encode()=="true" {return -1.0}
@@ -90,7 +99,7 @@ fn recorded(path:str,payload:str,pin:str,reply:str)->str needs {std.sys.Fs} fail
     reply.clone()
 }
 test "offline usage sources and caps" {
-    assert gpt_pct(parse("{\"id\":2,\"result\":{\"rateLimits\":{\"secondary\":{\"usedPercent\":85}}}}"))==85.0
+    assert gpt_pct(parse("{\"id\":2,\"result\":{\"rateLimits\":{\"secondary\":{\"windowDurationMins\":10080,\"usedPercent\":85}}}}"))==85.0
     assert claude_pct(parse("{\"num_turns\":0,\"local_command\":\"usage\",\"result\":\"Current session: 34% used\"}"))==34.0
     assert gate(85.0,0.0,false,0,0,0.0,true)=="quota"
     assert gate(0.0,80.0,false,0,0,0.0,true)=="quota"
@@ -139,7 +148,7 @@ fn fake_peer(mode:str)->str needs {std.sys.Clock,std.sys.Stdio} fails {std.sys.I
         while input.len()<4096 {
             if std.sys.Stdio.read_in(mut input)?==0 {break}
             let text=input.to_str() ?? ""
-            if text.contains("account/rateLimits/read") {return "{\"id\":2,\"result\":{\"rateLimits\":{\"secondary\":{\"usedPercent\":43}}}}\n"}
+            if text.contains("account/rateLimits/read") {return "{\"id\":2,\"result\":{\"rateLimits\":{\"secondary\":{\"windowDurationMins\":10080,\"usedPercent\":43}}}}\n"}
             if text.contains("initialize") {std.sys.Stdio.write_out("{\"id\":1,\"result\":{}}\n")?}
         }
         return "error: missing request"
@@ -226,4 +235,9 @@ fn preflight_ok(t:std.json.Value,elapsed:f64)->bool {
     if val(t,"requested_effort")!="medium" || std.f64.abs(real(field(t,"limits"),"deadline_s")+elapsed-real(t,"deadline_s"))>0.000001 {return false}
     if model=="gpt-6.3-astra" {return val(p,"verbosity")=="low" && field(p,"plan_only_stub").encode()=="true" && field(p,"output_cap").is_null() && (val(t,"error")=="deadline" || val(t,"finish_reason")=="turn.completed")}
     model=="claude-haiku-5-5" && val(t,"reported_model")==model && number(p,"output_cap")==128000 && field(p,"plan_only_stub").encode()=="false" && val(t,"finish_reason")=="end_turn"
+}
+test "weekly meter follows duration, not slot" {
+    assert gpt_pct(parse("{\"id\":2,\"result\":{\"rateLimits\":{\"primary\":{\"windowDurationMins\":10080,\"usedPercent\":71},\"secondary\":null}}}"))==71.0
+    assert gpt_pct(parse("{\"id\":2,\"result\":{\"rateLimits\":{\"primary\":{\"windowDurationMins\":300,\"usedPercent\":99},\"secondary\":{\"windowDurationMins\":10080,\"usedPercent\":41}}}}"))==41.0
+    assert gpt_pct(parse("{\"id\":2,\"result\":{\"rateLimits\":{\"secondary\":{\"usedPercent\":1}}}}"))<0.0
 }

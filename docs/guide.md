@@ -257,3 +257,19 @@ using the Windows Blood toolchain. Set HD_WINDOWS_TEMP to a writable directory
 on the Windows drive. Supply both paths in /mnt/c/... form. The launcher
 applies a Windows environment allowlist and converts the client path.
 Test with ./hd ask --version ABSOLUTE_PATH. Use ./hd ask-check for fakes.
+
+Choose an effort with --effort LEVEL before the final approval flag.
+The default is medium. The model table in providers.blood lists allowed values.
+The two subscription clients take absolute executable paths. For Synthetic
+use --client synthetic and one of the exact IDs below.
+
+* hf:zai-org/GLM-4.7-Flash supports none, low, medium and high.
+* hf:moonshotai/Kimi-K3.1-Pro supports low, high and max.
+
+Synthetic reads SYNTHETIC_API_KEY only for an approved attempt. Blood feeds
+the authorization header to /usr/bin/curl over stdin. The quota check and
+single completion share a five-minute deadline. Missing quota data or less
+than 20% weekly allowance remaining stops the attempt before completion.
+A successful request records its accepted effort. Only effort_echoed=true
+means the provider independently confirmed that value. A different reported
+effort or model fails the attempt. An unreported model remains null.
