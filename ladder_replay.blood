@@ -1,0 +1,63 @@
+namespace evalbench
+
+@derive(std.Json)
+struct Peak { why:str, wrapped:bool, usage:str, ask:u64, id:str, prompt:str, expected:str, reply:str, status:str, duration:u64, end:u64 }
+@derive(std.Json)
+struct Tick { passes:str,pct:str,speed:str,grade:str }
+@derive(std.Json)
+struct Mark { key:str,mean:f64 }
+@derive(std.Json)
+struct Track { uniform:bool,groups:Vec<Mark>,band:str,per_time:str,per_cost:str,unit:Option<f64>,samples:Vec<Tick>,name:str,hits:u64,pct:str,speed:str,grade:str,total:u64,time:str,points:Vec<Peak> }
+
+fn hundredths(x:f64) -> str {
+    let n=(x*100.0+0.5).to_u64()
+    let pad=if n%100<10 {"0"} else {""}
+    "${n/100}.$pad${n%100}"
+}
+
+fn speed(times:Vec<u64>) -> str {
+    let sorted=times.clone()
+    sorted.sort()
+    let i=sorted.len()/2
+    let mid=(sorted[i]+sorted[(sorted.len()-1)/2]).to_f64()/2000.0
+    "${hundredths(mid)}s"
+}
+
+fn tracks(trials:Vec<Trial>,rows:Vec<Verdict>,models:Vec<str>) -> str {
+    let lanes:Vec<Track>=[]
+    for model in models {
+        let points:Vec<Peak>=[]
+        let marks:Vec<Mark>=[]
+        let samples:Vec<Tick>=[Tick{passes:"-",pct:"-",speed:"-",grade:"-"}]
+        let times:Vec<u64>=[]
+        let hits:u64=0
+        let ms:u64=0
+        for i in 0..trials.len() {
+            let t=trials[i]
+            if t.model==model {
+                let r=rows[i]
+                let duration=(t.elapsed*1000.0).to_u64()
+                ms+=duration
+                times.push(duration)
+                let status="ERROR"
+                if r.score is .Some(q) {
+                    marks.push(Mark{key:t.id.clone(),mean:q})
+                    if q==1.0 {hits+=1;status="PASS"} else {status="MISS"}
+                }
+                let usage=if t.tokens is .Some(v) {"$v tokens"} else {"Tokens unknown"}
+                let expected=if t.repair {"Pass all hidden tests"} else {t.reference.clone()}
+                let why=if status=="PASS" {""} else if status=="ERROR" {t.error.clone()} else {r.status.clone()}
+                points.push(Peak{why:move why,wrapped:false,usage:move usage,ask:1,id:t.id.clone(),prompt:t.prompt.clone(),expected:move expected,reply:t.reply.clone(),status:move status,duration:duration,end:ms})
+                let pct=if marks.is_empty() {"-"} else {"${hundredths(100.0*hits.to_f64()/marks.len().to_f64())}%"}
+                samples.push(Tick{passes:"$hits PASS",pct:move pct,speed:speed(times),grade:"-"})
+            }
+        }
+        let band=wilson(marks.len(),hits)
+        let label=if marks.is_empty() {"-"} else {"${(band.low*100.0).to_u64()}-${(band.high*100.0+0.999999).to_u64()}%"}
+        let secs=ms.to_f64()/1000.0
+        let unit=if hits==0 {"-"} else {"${hundredths(secs/hits.to_f64())}s"}
+        let pct=samples[samples.len()-1].pct.clone()
+        lanes.push(Track{uniform:true,groups:move marks,band:move label,per_time:move unit,per_cost:"not measured",unit:.None,samples:move samples,name:model.clone(),hits:hits,pct:move pct,speed:speed(times),grade:"-",total:ms,time:hundredths(secs),points:move points})
+    }
+    std.json.encode(lanes)
+}

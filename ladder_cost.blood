@@ -1,0 +1,49 @@
+namespace evalbench
+
+@derive(std.Json)
+struct Resource {
+    known:u64
+    median:Option<f64>
+    p90:Option<f64>
+    correct_per_unit:Option<f64>
+    budgets:Vec<u64>
+    correct_within:Vec<u64>
+}
+
+fn resource(trials:Vec<Trial>,rows:Vec<Verdict>,name:str,clock:bool) -> Resource {
+    let values:Vec<f64>=[]
+    let limits:Vec<u64>=if clock {[10,30,60,300,900]} else {[1000,4000,16000,64000]}
+    let counts:Vec<u64>=[]
+    for limit in limits {counts.push(0)}
+    let hits:f64=0.0
+    let total:f64=0.0
+    for i in 0..trials.len() {
+        let t=trials[i]
+        if t.model==name {
+            let v:Option<f64>=.None
+            if clock {v=.Some(t.elapsed)} else if t.tokens is .Some(tok) {v=.Some(tok.to_f64())}
+            if v is .Some(x) {
+                values.push(x)
+                total+=x
+                if rows[i].score is .Some(q) && q==1.0 {
+                    hits+=1.0
+                    for j in 0..limits.len() {
+                        if x<=limits[j].to_f64() {counts[j]+=1}
+                    }
+                }
+            }
+        }
+    }
+    let n=values.len()
+    let result=Resource{known:n,median:.None,p90:.None,correct_per_unit:.None,budgets:move limits,correct_within:move counts}
+    if n>0 {
+        values.sort()
+        result.median=.Some((values[n/2]+values[(n-1)/2])/2.0)
+        result.p90=.Some(values[(9*n-1)/10])
+        if total>0.0 {result.correct_per_unit=.Some(hits*(if clock {3600.0} else {1000000.0})/total)}
+    }
+    result
+}
+
+@derive(std.Json)
+struct Budget {model:str,seconds:Resource,tokens:Resource}

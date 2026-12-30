@@ -1,0 +1,114 @@
+namespace evalbench
+fn send(c:std.sys.Command,data:str) -> std.sys.Output needs {std.sys.Process} fails {std.sys.IoError} {
+    let child=std.sys.spawn_stdin(c)?
+    try { child.write_all(data)? } catch {e=>{std.sys.PipeChild.abort(move child);fail e}}
+    std.sys.PipeChild.close(move child)?
+}
+// Local usage commands only. No raw client output escapes this module.
+fn gpt_pct(v:std.json.Value)->f64 {
+    let week=field(field(field(v,"result"),"rateLimits"),"secondary")
+    if number(v,"id")==2 && field(week,"usedPercent").as_f64() is .Some(p) {return p}
+    -1.0
+}
+fn claude_pct(v:std.json.Value)->f64 {
+    if field(v,"num_turns").encode()!="0" || val(v,"local_command")!="usage" || field(v,"is_error").encode()=="true" {return -1.0}
+    let pct= -1.0
+    for line in val(v,"result").split("\n") {
+        let parts=line.split("Current session:")
+        if parts.len()==2 {
+            let tail=parts[1].split("% used")
+            if tail.len()!=2 || pct>=0.0 {return -1.0}
+            pct=std.num.parse_f64(tail[0].trim()) ?? -1.0
+        }
+    }
+    pct
+}
+fn rpc(mut child:std.sys.PipeChild,id:u64)->std.json.Value needs {std.sys.Process} fails {std.sys.IoError} {
+    let b=std.bytes.Bytes.new()
+    while b.len()<1048576 {
+        if child.read_within(mut b,10000000000)?==0 {break}
+        for line in (b.to_str() ?? "").split("\n") {
+            let v=parse(line)
+            if number(v,"id")==id {return v}
+        }
+    }
+    .Null
+}
+fn limits(mut child:std.sys.PipeChild)->f64 needs {std.sys.Process} fails {std.sys.IoError} {
+    child.write_all("{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"initialize\",\"params\":{\"clientInfo\":{\"name\":\"openbot-fleet-check\",\"version\":\"1.0.0\"}}}\n")?
+    if field(rpc(mut child,1)?,"result").is_null() {return -1.0}
+    child.write_all("{\"jsonrpc\":\"2.0\",\"method\":\"initialized\",\"params\":{}}\n{\"jsonrpc\":\"2.0\",\"id\":2,\"method\":\"account/rateLimits/read\",\"params\":{}}\n")?
+    gpt_pct(rpc(mut child,2)?)
+}
+fn meter(exe:str,cwd:str,gpt:bool)->f64 needs {std.sys.Process,std.sys.Env} fails {std.sys.IoError} {
+    let c=std.sys.command(exe)
+    let env:Vec<str>=[]
+    for k in ["PATH","SystemRoot","HOME","USERPROFILE","APPDATA","LOCALAPPDATA","TEMP","TMP","CODEX_HOME","CLAUDE_CONFIG_DIR"] {
+        let x=std.os.env(k) ?? ""
+        if !x.is_empty() {env.push("$k=$x")}
+    }
+    c.env=.Some(env)
+    c.cwd=cwd.clone()
+    c.timeout_ns=60000000000
+    if gpt {
+        c.args=["app-server"]
+        let child=std.sys.spawn_stdin(c)?
+        let p=limits(mut child) ?? -1.0
+        std.sys.PipeChild.abort(move child)
+        return p
+    }
+    c.args=["-p","/usage","--output-format","json","--no-session-persistence","--model","haiku","--max-budget-usd","0.01"]
+    let o=send(c,"")?
+    if o.timed_out || o.status!=.Code(0) {return -1.0}
+    claude_pct(parse(o.stdout))
+}
+fn gate(g:f64,c:f64,timing:bool,calls:u64,turn:u64,elapsed:f64,job:bool)->str {
+    if timing {return "timing"}
+    if !(g>=0.0 && g<=100.0 && c>=0.0 && c<=100.0) {return "meter"}
+    if g>=85.0 || c>=80.0 {return "quota"}
+    if calls>=293 {return "cap"}
+    if elapsed<0.0 || (job && (turn>=12 || elapsed>=900.0)) || (!job && (turn>=1 || elapsed>=300.0)) {return "deadline"}
+    ""
+}
+// A directory claim survives a crash, even if no receipt can be written.
+fn recorded(path:str,payload:str,pin:str,reply:str)->str needs {std.sys.Fs} fails {std.sys.IoError} {
+    if pin!=hash_text(payload) {return "changed"}
+    let file="$path/receipt"
+    if std.sys.Fs.exists(path)? {
+        if !std.sys.Fs.exists(file)? {return "unresolved"}
+        let row=read(file)
+        if !row.starts_with("$pin\n") {return "changed"}
+        return row[65..row.len()].clone()
+    }
+    std.sys.Fs.create_dir_mode(path,448)?
+    std.sys.Fs.write_atomic(file,"$pin\n$reply")?
+    reply.clone()
+}
+test "offline usage sources and caps" {
+    assert gpt_pct(parse("{\"id\":2,\"result\":{\"rateLimits\":{\"secondary\":{\"usedPercent\":85}}}}"))==85.0
+    assert claude_pct(parse("{\"num_turns\":0,\"local_command\":\"usage\",\"result\":\"Current session: 34% used\"}"))==34.0
+    assert gate(85.0,0.0,false,0,0,0.0,true)=="quota"
+    assert gate(0.0,80.0,false,0,0,0.0,true)=="quota"
+    assert gate(0.0,-1.0,true,0,0,0.0,true)=="timing"
+    assert gate(0.0,-1.0,false,0,0,0.0,true)=="meter"
+    assert gate(0.0,0.0,false,293,0,0.0,true)=="cap"
+    assert gate(0.0,0.0,false,292,11,899.0,true)==""
+    assert gate(0.0,0.0,false,0,12,0.0,true)=="deadline"
+    assert gate(0.0,0.0,false,0,0,300.0,false)=="deadline"
+    assert action("not an action").is_null()
+    assert action("{\"action\":\"test\"} {}").is_null()
+    assert !action("```json\n{\"action\":\"submit\"}\n```").is_null()
+}
+test "fake receipts, client error, unresolved dispatch and resume" {
+    provide {std.sys.Host} {
+        let d=std.test.TempDir.new()?
+        let path=d.path().clone()
+        let pin=hash_text("test")
+        let a=recorded("$path/1","test",pin,"client_crash") ?? ""
+        let b=recorded("$path/1","test",pin,"replacement") ?? ""
+        let c=recorded(path,"test",pin,"replacement") ?? ""
+        let e=recorded(path,"edit",pin,"replacement") ?? ""
+        std.test.TempDir.close(move d)?
+        assert a=="client_crash" && b==a && c=="unresolved" && e=="changed"
+    }
+}

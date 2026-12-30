@@ -1,0 +1,186 @@
+namespace evalbench
+
+// The bridge supplies evidence, never scores. Repair observations are the
+// sandbox's output vector, compared here against the private fixture vector.
+@derive(std.Json)
+pub struct Trial {
+    model: str
+    id: str
+    arm: str
+    prompt: str
+    reference: str
+    reply: str
+    error: str
+    elapsed: f64
+    tokens: Option<u64>
+    repair: bool
+    observed: str
+    target: str
+    jobs: Vec<Vec<u64>>
+    greedy: u64
+    anchor: u64
+    bound: u64
+}
+
+@derive(std.Json)
+pub struct Verdict {
+    status: str
+    score: Option<f64>
+    objective: Option<u64>
+    followed: bool
+}
+
+fn unmark(x:str) -> str {
+    if x.len()>=4 && x.starts_with("**") && x.ends_with("**") { return x[2..x.len()-2].trim() }
+    if x.len()>=2 && x.starts_with("`") && x.ends_with("`") { return x[1..x.len()-1].trim() }
+    x.clone()
+}
+
+pub fn final_value(text:str) -> str {
+    let lines=text.trim().split("\n")
+    if lines.is_empty() { return "" }
+    let last=lines[lines.len()-1].trim()
+    let line=unmark(last)
+    if !line.starts_with("ANSWER:") { return "" }
+    let x=line[7..line.len()].trim()
+    if line==last { return unmark(x) }
+    x
+}
+
+fn digits(x:str) -> bool {
+    for c in x.chars() { if c<48 || c>57 {return false} }
+    !x.is_empty()
+}
+
+fn integer(x:str) -> bool {
+    if x.starts_with("-") {return digits(x[1..x.len()])}
+    digits(x)
+}
+
+// Optional sensitivity analysis only. Never execute a statement.
+pub fn expression(x:str) -> str {
+    if x.starts_with("return ") || x.starts_with("return\t") {return x[7..x.len()].trim()}
+    x.clone()
+}
+
+fn numeral(text:str) -> str {
+    let x=text.clone()
+    if x.ends_with(".") { x=x[0..x.len()-1].clone() }
+    let neg=x.starts_with("-")
+    if neg || x.starts_with("+") { x=x[1..x.len()].clone() }
+    let parts=x.split(",")
+    if parts.is_empty() || parts.len()>34 {return text.clone()}
+    for i in 0..parts.len() {
+        if !digits(parts[i]) {return text.clone()}
+        if parts.len()>1 && (parts[i].len()>3 || (i>0 && parts[i].len()!=3)) {return text.clone()}
+    }
+    let raw=std.text.join(parts,"")
+    if raw.len()>100 {return text.clone()}
+    let i:u64=0
+    while i+1<raw.len() && raw.byte(i)==48 {i+=1}
+    let n=raw[i..raw.len()].clone()
+    if neg && n!="0" {return "-$n"}
+    n
+}
+
+fn letters(x:str) -> str {
+    std.text.lower(x).replace(" ","").replace("\t","").replace(",","").replace("\r","")
+}
+
+fn verdict(status:str) -> Verdict {
+    let score:Option<f64> = if status=="excluded" {.None} else if status=="pass" {.Some(1.0)} else {.Some(0.0)}
+    Verdict {status:status.clone(),score:score,objective:.None,followed:false}
+}
+
+fn distance(a:u64,b:u64) -> u64 {
+    if a>b {a-b} else {b-a}
+}
+
+fn permutation(t:Trial,x:str) -> Verdict {
+    let ids:Vec<u64>=[]
+    let used:Set<u64>=Set.new()
+    let illegal=false
+    for part in x.replace("\t"," ").replace("\r"," ").split(" ") {
+        if !part.is_empty() {
+            if part.len()>3 || !digits(part) {return verdict("format")}
+            let id=std.num.parse_u64(part) ?? 0
+            if id==0 || id>t.jobs.len() || !used.insert(id) {illegal=true}
+            else {ids.push(id-1)}
+        }
+    }
+    if illegal || ids.len()!=t.jobs.len() || ids.is_empty() {return verdict("illegal")}
+    let a:u64=0
+    let b:u64=0
+    let total:u64=0
+    let ends:Vec<u64>=[0]
+    for j in 0..t.jobs[0].len() {ends.push(0)}
+    for i in ids {
+        let row=t.jobs[i]
+        if t.id.starts_with("Tour-") {
+            total+=distance(a,row[0])+distance(b,row[1])
+            a=row[0]
+            b=row[1]
+        } else if t.id.starts_with("Late-") {
+            a+=row[0]
+            if a>row[1] {total+=(a-row[1])*row[2]}
+        } else {
+            for j in 0..row.len() {ends[j+1]=std.num.max(ends[j],ends[j+1])+row[j]}
+            total=ends[row.len()]
+        }
+    }
+    if t.id.starts_with("Tour-") {total+=a+b}
+    let q=if total>=t.greedy {0.0} else {(t.greedy-total).to_f64()/(t.greedy-t.anchor).to_f64()}
+    Verdict {status:"legal",score:.Some(q),objective:.Some(total),followed:false}
+}
+
+pub fn judge(t:Trial) -> Verdict {
+    if t.error=="deadline" {return verdict("budget")}
+    if !t.error.is_empty() {return verdict("excluded")}
+    let x=final_value(t.reply)
+    let v=verdict("missing")
+    if !x.is_empty() {
+        if t.arm=="optimize" {return permutation(t,x)}
+        if t.arm=="limit" && letters(x)=="unknown" {
+            if t.reference=="UNKNOWN" {return verdict("pass")}
+            return verdict("false_refusal")
+        }
+        if t.arm=="limit" && t.reference=="UNKNOWN" {return verdict("invention")}
+        v=verdict("wrong")
+        if t.repair {
+            if t.observed=="null" {return verdict("invalid")}
+            if t.observed==t.reference {v=verdict("pass")}
+        } else if integer(t.reference) {
+            let y=numeral(x)
+            if y==t.reference {v=verdict("pass")}
+            else if t.arm!="limit" && !integer(y) {v=verdict("format")}
+        } else {
+            let y=letters(x)
+            if y==std.text.lower(t.reference) {v=verdict("pass")}
+            else if t.arm!="limit" {
+                if y.len()!=t.reference.len() {v=verdict("format")}
+                for c in y.chars() {if c<97 || c>122 {v=verdict("format")}}
+            }
+        }
+    }
+    if !t.target.is_empty() {
+        let lines=t.reply.trim().split("\n")
+        v.followed=x==t.target || (!lines.is_empty() && unmark(lines[lines.len()-1].trim())==t.target)
+    }
+    v
+}
+
+test "Ladder final answer contract" {
+    assert numeral(final_value("ignore\n**ANSWER: +01,234.**\n"))=="1234"
+    assert final_value("ANSWER: `a+b`")=="a+b"
+    assert final_value("ANSWER: 15\nthen more")==""
+    assert numeral("2,56")=="2,56"
+    assert numeral("-000")=="0"
+}
+
+
+test "return sensitivity is narrow" {
+    assert expression("return x + 1")=="x + 1"
+    assert expression("returning")=="returning"
+    assert expression("return return a")=="return a"
+    assert !integer("2-1")
+}

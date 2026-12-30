@@ -48,6 +48,20 @@ pub fn details(r: Run) -> str {
 }
 
 pub fn dispatch(args: Vec<str>) -> str needs { std.sys.Fs } fails { std.json.Bad } {
+    if args.len()>=2 && args[0]=="ladder" && args[1]=="run" {return pilot_run(args)}
+    if args.len()==3 && args[0]=="ladder" && args[1]=="audit" {return audit_b(args[2])}
+    if args.len()==2 && args[0]=="ladder" {return ladder(read(args[1]),"ladder-report")?}
+    if args.len()==2 && (args[0]=="ladder-grade" || args[0]=="ladder-report" || args[0]=="ladder-replay") {return ladder(read(args[1]),args[0])?}
+    if args.len()==2 && (args[0]=="ladder-values" || args[0]=="ladder-expressions") {
+        let replies:Vec<str>=std.json.decode(read(args[1]))?
+        let vals:Vec<str>=[]
+        for reply in replies {
+            let x=final_value(reply)
+            if args[0]=="ladder-expressions" {vals.push(expression(x))}
+            else {vals.push(x.clone())}
+        }
+        return std.json.encode(vals)
+    }
     if args.len()==2 && args[0]=="observations" { return observations(read(args[1]))? }
     if args.len() == 3 && args[0] == "html" {
         let r: Run = std.json.decode(read(args[1]))?
@@ -88,7 +102,7 @@ pub fn dispatch(args: Vec<str>) -> str needs { std.sys.Fs } fails { std.json.Bad
         }
         return compare(a, b)
     }
-    "usage: hd observations JSONL | run BENCH ANSWERS RUN | show RUN | compare BASE RUN | html RUN PAGE | requests BENCH MODEL | replies BENCH RAW\n"
+    "usage: hd ladder TRIALS | ladder-replay TRIALS | ladder-grade TRIALS | observations JSONL | run BENCH ANSWERS RUN | show RUN | compare BASE RUN | html RUN PAGE | requests BENCH MODEL | replies BENCH RAW\n"
 }
 
 pub fn main() -> u8 {

@@ -1,0 +1,152 @@
+namespace evalbench
+
+@derive(std.Json)
+struct Rate { n:u64, hits:u64, low:f64, high:f64 }
+
+fn wilson(n:u64,hits:u64) -> Rate {
+    if n==0 {return Rate{n:0,hits:0,low:0.0,high:1.0}}
+    let count=n.to_f64()
+    let p=hits.to_f64()/count
+    let z:f64=1.959963984540054
+    let scale=1.0+z*z/count
+    let center=(p+z*z/(2.0*count))/scale
+    let v=(p*(1.0-p)+z*z/(4.0*count))/count
+    let root:f64=1.0
+    for i in 0..24 {root=(root+v/root)/2.0}
+    let radius=z*root/scale
+    Rate{n:n,hits:hits,low:std.num.max(0.0,center-radius),high:std.num.min(1.0,center+radius)}
+}
+
+fn sign_prob(wins:u64,losses:u64) -> f64 {
+    let n=wins+losses
+    let term:f64=1.0
+    for i in 0..n {term*=0.5}
+    let tail=term
+    for i in 0..std.num.min(wins,losses) {
+        term=term*(n-i).to_f64()/(i+1).to_f64()
+        tail+=term
+    }
+    std.num.min(1.0,2.0*tail)
+}
+
+@derive(std.Json)
+struct Matchup { left:str,right:str,n:u64,wins:u64,losses:u64,p:f64,holm:f64 }
+
+@derive(std.Json)
+struct Bucket {model:str,group:str,rate:Rate,seconds:f64,tokens:u64,known:u64}
+
+@derive(std.Json)
+struct Analysis {resources:Vec<Budget>,rows:Vec<Verdict>,rates:Vec<Bucket>,pairs:Vec<Matchup>}
+
+fn measure(trials:Vec<Trial>,rows:Vec<Verdict>,model:str,group:str,excluded:Set<str>) -> Bucket {
+    let n:u64=0
+    let hits:u64=0
+    let secs:f64=0.0
+    let tokens:u64=0
+    let known:u64=0
+    for i in 0..trials.len() {
+        let t=trials[i]
+        if t.model==model && !excluded.contains(t.id) && (group=="all" || t.id.starts_with("$group-") || t.id.contains("-$group-")) {
+            if rows[i].score is .Some(q) {
+                n+=1
+                if q==1.0 {hits+=1}
+                secs+=t.elapsed
+                if t.tokens is .Some(v) {tokens+=v; known+=1}
+            }
+        }
+    }
+    Bucket{model:model.clone(),group:group.clone(),rate:wilson(n,hits),seconds:secs,tokens:tokens,known:known}
+}
+
+fn analyze(trials:Vec<Trial>,rows:Vec<Verdict>,models:Vec<str>) -> str {
+    let scores:Map<str,f64>=Map.new()
+    let excluded:Set<str>=Set.new()
+    for i in 0..trials.len() {
+        let t=trials[i]
+        if rows[i].score is .Some(q) {
+            scores.insert("${t.model}|${t.id}",q)
+        } else {excluded.insert(t.id.clone())}
+    }
+    for t in trials {
+        for m in models {if !scores.contains("${m}|${t.id}") {excluded.insert(t.id.clone())}}
+    }
+    let resources:Vec<Budget>=[]
+    let stats:Vec<Bucket>=[]
+    let pairs:Vec<Matchup>=[]
+    let groups:Vec<str>=["all","Trace","Repair","Puzzle","Plan","Ledger","Count","L1","L2","L3","L4","L5"]
+    for i in 0..models.len() {
+        let left=models[i]
+        resources.push(Budget{model:left.clone(),seconds:resource(trials,rows,left,true),tokens:resource(trials,rows,left,false)})
+        for f in 1..7 {
+            for l in 7..12 {
+                stats.push(measure(trials,rows,left,"${groups[f]}-${groups[l]}",excluded))
+            }
+        }
+        for g in groups {stats.push(measure(trials,rows,left,g,excluded))}
+        for j in i+1..models.len() {
+            let right=models[j]
+            let n:u64=0
+            let wins:u64=0
+            let losses:u64=0
+            for t in trials {
+                if t.model==left && !excluded.contains(t.id) {
+                    n+=1
+                    let a=scores.get("${left}|${t.id}") ?? 0.0
+                    let b=scores.get("${right}|${t.id}") ?? 0.0
+                    if a>b {wins+=1}
+                    if a<b {losses+=1}
+                }
+            }
+            pairs.push(Matchup{left:left.clone(),right:right.clone(),n:n,wins:wins,losses:losses,p:sign_prob(wins,losses),holm:0.0})
+        }
+    }
+    for i in 0..pairs.len() {
+        let adjusted:f64=0.0
+        for pair in pairs {
+            if pair.p<=pairs[i].p {
+                let remaining:u64=0
+                for other in pairs {if other.p>=pair.p {remaining+=1}}
+                adjusted=std.num.max(adjusted,pair.p*remaining.to_f64())
+            }
+        }
+        pairs[i].holm=std.num.min(1.0,adjusted)
+    }
+    std.json.encode(Analysis{resources:move resources,rows:rows.clone(),rates:move stats,pairs:move pairs})
+}
+
+pub fn ladder(raw:str,mode:str) -> str fails {std.json.Bad} {
+    let trials:Vec<Trial>=std.json.decode(raw)?
+    if trials.is_empty() {return "error: empty Ladder input\n"}
+    let seen:Set<str>=Set.new()
+    let models:Vec<str>=[]
+    let names:Set<str>=Set.new()
+    let rows:Vec<Verdict>=[]
+    for t in trials {
+        if t.arm=="job" {return "error: repository sessions require a broker\n"}
+        if !t.error.is_empty() && t.error!="deadline" && t.error!="transport" && t.error!="plan_limit" && t.error!="client_crash" && t.error!="infrastructure" {return "error: unknown failure\n"}
+        if t.model.contains("|") || t.id.contains("|") || t.elapsed<0.0 || t.model.is_empty() || t.id.is_empty() || !seen.insert("${t.model}|${t.arm}|${t.id}") {return "error: invalid or duplicate trial\n"}
+        if t.arm=="optimize" {
+            if t.jobs.is_empty() || t.greedy<=t.anchor {return "error: invalid anchor\n"}
+            for job in t.jobs {
+                if job.len()!=t.jobs[0].len() || job.len()<2 || (t.id.starts_with("Late-") && job.len()!=3) {return "error: malformed job\n"}
+            }
+        }
+        if names.insert(t.model.clone()) {models.push(t.model.clone())}
+        let v=judge(t)
+        if v.objective is .Some(value) && value<t.bound {return "error: contradicted bound\n"}
+        rows.push(move v)
+    }
+    if mode=="ladder-grade" {return std.json.encode(rows)}
+    for t in trials {
+        if t.arm!=trials[0].arm || (t.arm!="pilot" && t.arm!="first" && t.arm!="maximum") {return "error: use a single independent arm\n"}
+    }
+    if mode=="ladder-replay" {return tracks(trials,rows,models)}
+    analyze(trials,rows,models)
+}
+
+test "paired statistics" {
+    assert sign_prob(6,0)==0.03125
+    assert sign_prob(4,4)==1.0
+    let r=wilson(30,30)
+    assert r.low>0.886 && r.low<0.887
+}

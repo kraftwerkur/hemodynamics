@@ -1,0 +1,123 @@
+namespace evalbench
+fn field(v:std.json.Value,k:str)->std.json.Value {v.get(k) ?? .Null}
+fn val(v:std.json.Value,k:str)->str {
+    if field(v,k).as_str() is .Some(s) {return s}
+    ""
+}
+fn number(v:std.json.Value,k:str)->u64 {
+    if field(v,k).as_u64() is .Some(n) {return n}
+    0
+}
+fn real(v:std.json.Value,k:str)->f64 {
+    if field(v,k).as_f64() is .Some(n) {return n}
+    0.0
+}
+fn parse(s:str)->std.json.Value {std.json.Value.parse(s) ?? .Null}
+fn hash_text(s:str)->str {std.enc.hex_32(std.crypto.sha256(s))}
+fn index2(n:u64)->str {if n<10 {"0$n"} else {"$n"}}
+fn action(s:str)->std.json.Value {
+    let i=std.text.find(s,"{") ?? s.len()
+    let j=s.len()
+    while j>i && s.byte(j-1)!=125 {j-=1}
+    if j<=i {return .Null}
+    let pre=s[0..i].clone()
+    let post=s[j..s.len()].clone()
+    let a=pre.split("```").len()
+    if a>2 || a!=post.split("```").len() || pre.trim().ends_with("[") || pre.contains("}") || post.contains("{") {return .Null}
+    let v=parse(s[i..j])
+    let op=val(v,"action")
+    if v.len()==1 && (op=="test" || op=="list" || op=="submit") {return v}
+    if v.len()!=2 {return .Null}
+    if op=="try" && field(v,"input").is_null()==false {return v}
+    if op=="read" && field(v,"names") is .List(items) {
+        for z in 0..items.len() {if !items[z].is_str() {return .Null}}
+        return v
+    }
+    if op=="write" && field(v,"files") is .Object {keys,values} {
+        let seen:Set<str>=Set.new()
+        for z in 0..keys.len() {if !seen.insert(keys[z].clone()) {return .Null}}
+        for z in 0..values.len() {if !values[z].is_str() {return .Null}}
+        return v
+    }
+    .Null
+}
+fn pilot_run(args:Vec<str>)->str needs {std.sys.Fs} {
+    if args.len()==3 && args[2]!="--approved" {
+        let dir=args[2]
+        let raw=read("$dir/hashes.json")
+        if hash_text(raw)!="8b1e01f1a133ecf9ea8e1713bd3606e79b70796dcaf3ba358b2b5d8af1cedf53" {return "error: unexpected schedule\n"}
+        for f in ["jobs.json","key.json","questions.json","schedule.json","seed.json"] {
+            if hash_text(read("$dir/$f"))!=val(parse(raw),f) {return "error: changed $f\n"}
+        }
+        return pilot_run(["ladder","run"])
+    }
+    if args.len()!=2 {return "error: retired schedule, dispatch disabled\n"}
+    "Dry run only. Retired B2: 30 sessions, medium, 293 remaining calls (1 already used). 12 turns/900s per job, 1/300s per puzzle. GPT weekly 85%, Claude session 80%. No eligible schedule. Zero requests.\n"
+}
+fn audit_b(root:str)->str needs {std.sys.Fs} {
+    let base="$root/private-pilot-b"
+    let hashes=read("$base/hashes.json")
+    if hash_text(hashes)!="5d884add95bf3ed8e29b07347957c8d33be94c6d76194ca1839ae8206c2096f3" {return "error: manifest\n"}
+    for f in ["key.json","schedule.json","questions.json","jobs.json","seed.json"] {
+        if hash_text(read("$base/$f"))!=val(parse(hashes),f) {return "error: changed $f\n"}
+    }
+    let plan=parse(read("$base/schedule.json"))
+    let key=parse(read("$base/key.json"))
+    let malformed:u64=0
+    let calls:u64=0
+    let tokens:u64=0
+    let unknown:u64=0
+    let out=""
+    for n in 1..19 {
+        let path="$root/private-run-b/${index2(n)}"
+        let p=plan.at(n-1) ?? .Null
+        let id=val(p,"case")
+        let q=field(key,id)
+        let job=val(p,"arm")=="job"
+        let deadline=if job {900} else {300}
+        let r=parse(read("$path/result.json"))
+        let rows=field(r,"turns")
+        let bad:u64=0
+        let elapsed=0.0
+        let status=""
+        if rows.len()<1 || rows.len()>if job {12} else {1} || field(r,"complete").encode()!="true" {return "error: turns $n\n"}
+        for i in 0..rows.len() {
+            let stem="$path/${index2(i+1)}"
+            let t=parse(read("$stem.json"))
+            let claim=parse(read("$stem.started"))
+            if !status.is_empty() || t!=(rows.at(i) ?? .Null) || number(t,"turn")!=i+1 || number(t,"deadline_s")!=deadline {return "error: turn $n $i\n"}
+            for k in ["case","requested_model","requested_effort","deadline_s","arm","prompt_sha256"] {
+                if field(p,k)!=field(t,k) || field(p,k)!=field(r,k) || field(p,k)!=field(claim,k) {return "error: plan $n $i $k\n"}
+            }
+            calls+=1
+            if field(t,"total_tokens").is_null() {unknown+=1} else {tokens+=number(t,"total_tokens")}
+            elapsed+=real(t,"seconds")
+            status=val(t,"error")
+            if !status.is_empty() {continue}
+            if elapsed>=deadline.to_f64() {status="budget";continue}
+            let reply=val(t,"raw_reply")
+            if job {
+                let receipt=parse(read("$stem.action"))
+                if receipt.is_null() {return "error: receipt $n\n"}
+                let cmd=action(reply)
+                if cmd.is_null() {bad+=1}
+                if cmd.is_null()!=(field(receipt,"malformed").encode()=="true") {return "error: malformed $n $i\n"}
+                elapsed+=real(receipt,"seconds")-real(receipt,"grading")
+                status=val(receipt,"status")
+                if elapsed>=900.0 || (i==11 && status.is_empty()) {status="budget"}
+            } else {
+                let jobs:Vec<Vec<u64>>=std.json.decode(field(q,"rows").encode()) ?? []
+                if jobs.is_empty() {return "error: puzzle $n\n"}
+                let v=judge(Trial{model:"",id:id.clone(),arm:"optimize",prompt:"",reference:"",reply:reply,error:"",elapsed:elapsed,tokens:.None,repair:false,observed:"",target:"",jobs:jobs,greedy:number(q,"G"),anchor:number(q,"B"),bound:0})
+                status=v.status
+                let d=field(r,"detail")
+                if v.objective!=field(d,"objective").as_u64() || v.score!=field(d,"score").as_f64() {return "error: score $n\n"}
+            }
+        }
+        if bad!=number(r,"malformed_turns") || status!=val(r,"status") || std.f64.abs(elapsed-real(r,"seconds"))>0.000001 {return "error: session $n $status $bad $elapsed\n"}
+        malformed+=bad
+        out.push("$n $status\n")
+    }
+    out.push("$calls turns, $malformed malformed, $tokens known tokens, $unknown missing totals\n")
+    out
+}
